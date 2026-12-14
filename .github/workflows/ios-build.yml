@@ -18,6 +18,10 @@ jobs:
         with:
           toolchain: 1.100.0
           targets: aarch64-apple-ios, wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: "${{ runner.temp }}/horizon -> target"
+          key: xycl-nclr
       - name: Prepare Horizon
         env:
           HORIZON_DIR: ${{ runner.temp }}/horizon
