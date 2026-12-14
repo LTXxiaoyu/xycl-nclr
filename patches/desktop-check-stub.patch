@@ -1,0 +1,15 @@
+diff --git a/crates/horizon-client/src/entry.rs b/crates/horizon-client/src/entry.rs
+index 38f917a..0d78c42 100644
+--- a/crates/horizon-client/src/entry.rs
++++ b/crates/horizon-client/src/entry.rs
+@@ -141,5 +141,10 @@
+ }
+ 
++#[cfg(not(target_os = "ios"))]
++pub(crate) fn ios_hardware_mouse() -> bool {
++    false
++}
++
+ #[cfg(target_os = "ios")]
+ pub(crate) fn ios_hardware_mouse() -> bool {
+     IOS_HARDWARE_MOUSE.load(Ordering::SeqCst)

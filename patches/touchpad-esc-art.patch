@@ -1,0 +1,182 @@
+diff --git a/crates/horizon-client-render/src/touch/bedrock.rs b/crates/horizon-client-render/src/touch/bedrock.rs
+index 41b8c5c..85985da 100644
+--- a/crates/horizon-client-render/src/touch/bedrock.rs
++++ b/crates/horizon-client-render/src/touch/bedrock.rs
+@@ -206,6 +206,14 @@ pub(crate) const SPRITES: &[(&str, &[u8])] = &[
+         "bedrock/native_so/menu_pressed",
+         include_bytes!("assets/native_so/menu_pressed.png"),
+     ),
++    (
++        "bedrock/native_so/esc",
++        include_bytes!("assets/native_so/esc.png"),
++    ),
++    (
++        "bedrock/native_so/esc_pressed",
++        include_bytes!("assets/native_so/esc_pressed.png"),
++    ),
+     (
+         "bedrock/native_so/chat",
+         include_bytes!("assets/native_so/chat.png"),
+diff --git a/crates/horizon-client-render/src/touch/touchpad.rs b/crates/horizon-client-render/src/touch/touchpad.rs
+index 709e99c..c537095 100644
+--- a/crates/horizon-client-render/src/touch/touchpad.rs
++++ b/crates/horizon-client-render/src/touch/touchpad.rs
+@@ -13,6 +13,12 @@ use winit::keyboard::KeyCode;
+ pub const CONTROLLER_ENV: &str = "HORIZON_IOS_TOUCH_CONTROLLER";
+ const DEFAULT_ART: &str = "horizon/touchpad/default";
+ const UPLOAD_PREFIX: &str = "horizon/touchpad/upload/";
++const MENU_ESCAPE: &str = "bedrock/native_so/esc";
++const MENU_ESCAPE_PRESSED: &str = "bedrock/native_so/esc_pressed";
++pub(crate) const MENU_ESCAPE_ART: &[(&str, &[u8])] = &[
++    (MENU_ESCAPE, include_bytes!("assets/native_so/esc.png")),
++    (MENU_ESCAPE_PRESSED, include_bytes!("assets/native_so/esc_pressed.png")),
++];
+ const MAX_PNG_SIDE: u32 = 2048;
+ const PNG_TEXEL_BUDGET: u32 = 4 * 1024 * 1024;
+ 
+@@ -247,6 +253,20 @@ impl Layout {
+                         show_in_keyboard_mouse_mode: record.show_in_keyboard_mouse_mode,
+                     },
+                 );
++            } else if menu_escape(context, &record.id) {
++                // The launcher's official menu Escape is a layout row, not a
++                // custom key: keep its editable geometry and one fixed action.
++                // Layers are stored bottom to top. The Esc is the menu's own
++                // outline, so it sits under user-added controls.
++                layout.custom.insert(0, Button {
++                    geometry: record.geometry,
++                    binding: Binding::Single(Input::Key(KeyCode::Escape)),
++                    label: String::new(),
++                    background: None,
++                    trigger: Trigger::Tap,
++                    swipe: false,
++                    show_in_keyboard_mouse_mode: record.show_in_keyboard_mouse_mode,
++                });
+             } else if record.id.strip_prefix("custom-").is_some_and(uuid)
+                 && let Some(key) = record.key.as_deref()
+                 && let Some(binding) = Binding::parse(key, value.get("keys"))
+@@ -280,6 +300,10 @@ fn uuid(value: &str) -> bool {
+         })
+ }
+ 
++fn menu_escape(context: Context, id: &str) -> bool {
++    context != Context::World && id == "escape"
++}
++
+ fn launcher_input(label: &str) -> Option<Input> {
+     let label = label.trim().to_ascii_lowercase();
+     let key = match label.as_str() {
+@@ -880,6 +904,22 @@ impl TouchControls {
+             } else {
+                 rgba(255, 255, 255, (opacity * 255.0).round() as u8)
+             };
++            let official_escape = context != Context::World
++                && button.binding == Binding::Single(Input::Key(KeyCode::Escape))
++                && button.background.is_none()
++                && button.label.is_empty();
++            if official_escape {
++                let art = if pressed(index) { MENU_ESCAPE_PRESSED } else { MENU_ESCAPE };
++                if let Some(&sprite) = atlas.sprites.get(art) {
++                    let [x, y, w, h] = bounds;
++                    batch.rect_uv(x, y, w, h, sprite, rgba(255, 255, 255,
++                        (opacity.clamp(0.0, 1.0) * 255.0).round() as u8));
++                } else {
++                    super::bedrock::sprite(batch, atlas, "bedrock/native_so/menu",
++                                           bounds, opacity);
++                }
++                continue;
++            }
+             let uploaded = button
+                 .background
+                 .as_ref()
+@@ -953,6 +993,12 @@ pub(crate) fn atlas_images() -> Vec<(String, u32, u32, Vec<u8>)> {
+         Ok((18, 18, bytes)) => images.push((DEFAULT_ART.to_owned(), 18, 18, bytes)),
+         _ => log::warn!("The factory touchpad background must be an 18x18 PNG"),
+     }
++    for (name, png) in MENU_ESCAPE_ART {
++        match crate::hud::decode_bytes(png) {
++            Ok((15, 15, bytes)) => images.push(((*name).to_owned(), 15, 15, bytes)),
++            _ => log::warn!("The official menu Esc must be a 15x15 PNG"),
++        }
++    }
+     let Some(home) = std::env::var_os("HORIZON_HOME").map(std::path::PathBuf::from) else {
+         return images;
+     };
+@@ -1303,20 +1349,29 @@ mod tests {
+             let profile = controls.touchpad.as_ref().unwrap();
+             let layout = profile.layout(context);
+             assert!(layout.builtins.is_empty());
+-            assert_eq!(layout.custom.len(), 1);
+-            assert_eq!(layout.custom[0].label, "X");
+-            assert_eq!(combined_opacity(profile.opacity(context), layout.custom[0].geometry.opacity), 0.375);
++            // The official Escape row plus the user's custom X. Each keeps
++            // its own geometry; the X sits above the built-in row.
++            assert_eq!(layout.custom.len(), 2);
++            assert_eq!(layout.custom[0].binding, Binding::Single(escape));
++            assert_eq!(layout.custom[1].label, "X");
++            assert_eq!(combined_opacity(profile.opacity(context), layout.custom[1].geometry.opacity), 0.375);
+ 
+             let mut batch = HudBatch::new(size, crate::hud::GuiScale {
+                 requested: 0, unicode: false,
+             });
+             controls.draw_touchpad(&mut batch, &atlas, context, controls.aspect());
+             assert!(!batch.vertices.is_empty());
++            // The configured custom X is top-right; the built-in Escape uses
++            // the old top-left geometry from this v2 fixture, and both are
++            // drawn from the same layout without the retired keyboard row.
+             assert!(batch.vertices.iter().all(|vertex|
+-                vertex.pos[0] > batch.width * 0.9 && vertex.pos[1] < batch.height * 0.15
++                (vertex.pos[0] > batch.width * 0.9 && vertex.pos[1] < batch.height * 0.15)
++                    || (vertex.pos[0] < batch.width * 0.3 && vertex.pos[1] < batch.height * 0.15)
+             ));
+ 
+-            for point in [[0.057, 0.066], [0.180, 0.066], [0.057, 0.934], [0.180, 0.934]] {
++            // The top-left ESC is now the official built-in row, so it is
++            // interactive; the retired keyboard row still has no hit area.
++            for point in [[0.180, 0.066], [0.057, 0.934], [0.180, 0.934]] {
+                 assert!(!controls.touchpad_contact(1, TouchPhase::Started, point, now).consumed);
+             }
+             for id in [2, 3] {
+@@ -1343,4 +1398,42 @@ mod tests {
+             assert!(!controls.touchpad_contact(4, TouchPhase::Started, close, now).consumed);
+         }
+     }
++
++    #[test]
++    fn official_menu_escape_draws_its_unpressed_and_pressed_art() {
++        let atlas = HudAtlas::build(&horizon_assets::resource_source::ResourceSource::directory(
++            std::path::PathBuf::from("/nonexistent/horizon-touch-escape"),
++        ))
++        .unwrap();
++        let normal = atlas.sprites[MENU_ESCAPE];
++        let pressed = atlas.sprites[MENU_ESCAPE_PRESSED];
++        assert_ne!((normal.u0, normal.v0), (pressed.u0, pressed.v0));
++        let file = serde_json::json!({
++            "version": 1, "layouts": {"inventory": [
++                {"id": "escape", "x": 0.92, "y": 0.08, "width": 0.12, "height": 0.12}
++            ]}
++        });
++        let mut controls = TouchControls {
++            touchpad: Profile::parse(&serde_json::to_vec(&file).unwrap()),
++            ..TouchControls::default()
++        };
++        controls.viewport(844, 390);
++        controls.reset_touchpad(Some(Context::Inventory));
++        let mut batch = HudBatch::new([844, 390], crate::hud::GuiScale {
++            requested: 0, unicode: false,
++        });
++        controls.draw_touchpad(&mut batch, &atlas, Context::Inventory, controls.aspect());
++        assert!(batch.vertices.iter().any(|v| {
++            v.uv == [normal.u0, normal.v0]
++        }));
++        let uvs_normal = batch.vertices.len();
++        let down = controls.touchpad_contact(7, TouchPhase::Started, [0.92, 0.08], Instant::now());
++        assert!(down.consumed);
++        batch.vertices.clear();
++        controls.draw_touchpad(&mut batch, &atlas, Context::Inventory, controls.aspect());
++        assert!(batch.vertices.iter().any(|v| {
++            v.uv == [pressed.u0, pressed.v0]
++        }));
++        assert_eq!(uvs_normal > 0, true);
++    }
+ }

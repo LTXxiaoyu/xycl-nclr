@@ -1,0 +1,157 @@
+--- a/crates/horizon-client/src/entry.rs
++++ b/crates/horizon-client/src/entry.rs
+@@ -67,8 +67,21 @@
+ static IOS_HARDWARE_MOUSE: AtomicBool = AtomicBool::new(false);
+ 
+ #[cfg(target_os = "ios")]
++static IOS_GAMEPAD_ATTACHED: AtomicBool = AtomicBool::new(false);
++
++#[cfg(target_os = "ios")]
+ static IOS_GAMEPAD: std::sync::Mutex<Option<crate::gamepad::PadState>> =
+     std::sync::Mutex::new(None);
++
++#[cfg(target_os = "ios")]
++pub fn set_ios_gamepad_attached(attached: bool) {
++    IOS_GAMEPAD_ATTACHED.store(attached, Ordering::SeqCst);
++}
++
++#[cfg(target_os = "ios")]
++pub(crate) fn ios_gamepad_attached() -> bool {
++    IOS_GAMEPAD_ATTACHED.load(Ordering::SeqCst)
++}
+ 
+ #[cfg(target_os = "ios")]
+ pub fn set_ios_gamepad_state(buttons: u32, left: [f32; 2], right: [f32; 2], triggers: [f32; 2]) {
+--- a/crates/horizon-client/src/game/interface/pointer_capture.rs
++++ b/crates/horizon-client/src/game/interface/pointer_capture.rs
+@@ -16,6 +16,11 @@ impl Game<'_> {
+         self.keyboard_mouse_mode() && !self.touch.uses_launcher_keypad()
+     }
+ 
++    /// A connected controller aims like the mouse: the HUD keeps the crosshair.
++    pub(super) fn gamepad_hides_touch(&self) -> bool {
++        self.ios_gamepad_attached
++    }
++
+     #[cfg(target_os = "ios")]
+     pub(super) fn set_ios_keyboard_mouse_mode(
+         &mut self,
+@@ -86,6 +91,9 @@
+         use horizon_client_render::touch::Control;
+         // The title's keyboard button must remain reachable regardless of a
+         // saved world layout. Legacy keymaps can place it over the menu itself.
++        if self.gamepad_hides_touch() {
++            return None;
++        }
+         if self.title.is_some() {
+             let placement = horizon_client_render::touch::Settings::default()
+                 .placement(Control::Keyboard);
+@@ -858,7 +868,7 @@
+     }
+ 
+     fn active_touchpad_context(&self) -> Option<TouchpadContext> {
+-        if !self.touch.has_touchpad() || !self.focused {
++        if self.gamepad_hides_touch() || !self.touch.has_touchpad() || !self.focused {
+             return None;
+         }
+         if self.gui_takes_touch() {
+--- a/crates/horizon-client/src/game.rs
++++ b/crates/horizon-client/src/game.rs
+@@ -1205,6 +1205,8 @@
+     touch_attack_down: bool,
+     /// Whether the player is currently using the iOS keyboard/mouse controls.
+     ios_keyboard_mouse_mode: bool,
++    /// A connected controller hides the on-screen controls.
++    ios_gamepad_attached: bool,
+     #[cfg(target_os = "ios")]
+     ios_direct_touches: HashSet<u64>,
+     #[cfg(target_os = "ios")]
+@@ -5349,10 +5351,10 @@
+         }
+         if self.screen == Screen::Playing && (show_hud || self.ui.hide_gui && self.touch.settings.experimental_pixel_touch) {
+             self.touch.viewport(batch.width as u32, batch.height as u32);
+-            if !self.default_touch_ui_hidden() || self.touch.has_touchpad() {
++            if !self.gamepad_hides_touch() && (!self.default_touch_ui_hidden() || self.touch.has_touchpad()) {
+                 self.touch.draw(&mut batch, &self.gui.atlas);
+             }
+-            if !self.ui.hide_gui && !self.gui_takes_touch() && !self.touch.auxiliary_only {
++            if !self.gamepad_hides_touch() && !self.ui.hide_gui && !self.gui_takes_touch() && !self.touch.auxiliary_only {
+                 self.touch.draw_touchpad(
+                     &mut batch, &self.gui.atlas,
+                     horizon_client_render::touch::touchpad::Context::World,
+@@ -5360,13 +5362,13 @@
+                 );
+             }
+         }
+-        if !self.default_touch_ui_hidden() {
++        if !self.gamepad_hides_touch() && !self.default_touch_ui_hidden() {
+             self.draw_pixel_inventory_touch(&mut batch);
+         }
+         // A visible pointer and back button for touch menus: the finger drags
+         // the cursor, a lift clicks where it sits, and the top-left ESC box
+         // leaves an inventory or pause screen.
+-        if self.screen != Screen::Playing {
++        if self.screen != Screen::Playing && !self.gamepad_hides_touch() {
+             let menu_inventory = matches!(self.screen, Screen::Inventory | Screen::Creative);
+             if let Some(context) = self.touchpad_menu_context() {
+                 self.touch.draw_touchpad(
+@@ -10362,6 +10364,15 @@
+                             && self.ios_direct_touches.is_empty()
+                             && crate::entry::ios_keyboard_mouse_active();
+                         self.set_ios_keyboard_mouse_mode(event_loop, keyboard_mouse);
++                        let gamepad = crate::entry::ios_gamepad_attached();
++                        if self.ios_gamepad_attached != gamepad {
++                            self.ios_gamepad_attached = gamepad;
++                            self.touch.clear();
++                            self.clear_pixel_touch();
++                            self.pixel_inventory = None;
++                            self.pad.inject_state(Default::default());
++                            self.reset_touchpad_context(event_loop, None);
++                        }
+                         let mouse = crate::entry::ios_hardware_mouse();
+                         if self.ios_hardware_mouse && !mouse {
+                             self.captured = false;
+@@ -10879,6 +10890,7 @@
+             pixel_touch: Default::default(),
+             pixel_inventory: None,
+             ios_keyboard_mouse_mode: false,
++            ios_gamepad_attached: false,
+             #[cfg(target_os = "ios")]
+             ios_direct_touches: HashSet::new(),
+             #[cfg(target_os = "ios")]
+
+diff --git a/crates/horizon-client/src/game/runtime/pixel_touch.rs b/crates/horizon-client/src/game/runtime/pixel_touch.rs
+--- a/crates/horizon-client/src/game/runtime/pixel_touch.rs
++++ b/crates/horizon-client/src/game/runtime/pixel_touch.rs
+@@ -246,7 +246,8 @@ impl Game<'_> {
+ 
+     pub(super) fn pixel_touch_crosshair(&self) -> bool {
+         !self.touch.settings.experimental_pixel_touch
+             || self.keyboard_mouse_mode()
++            || self.gamepad_hides_touch()
+             || self.touch.crosshair()
+     }
+ }
+
+diff --git a/crates/horizon-client/src/game/network/remote/pixel_touch_tests.rs b/crates/horizon-client/src/game/network/remote/pixel_touch_tests.rs
+--- a/crates/horizon-client/src/game/network/remote/pixel_touch_tests.rs
++++ b/crates/horizon-client/src/game/network/remote/pixel_touch_tests.rs
+@@ -309,3 +309,18 @@ fn hidden_touch_crosshair_keeps_the_attack_indicator_setting() {
+         assert_eq!(game.settings.attack_indicator, 1);
+     });
+ }
++
++/// A connected controller aims like the mouse, so the pixel scheme shows the
++/// centred crosshair for it as it does for a keyboard and mouse.
++#[test]
++fn connected_gamepad_shows_the_pixel_crosshair() {
++    with_pressing_game(|game, _, _| {
++        pixel_game(game);
++        assert!(!game.pixel_touch_crosshair(), "touch alone hides the pixel crosshair");
++        game.ios_gamepad_attached = true;
++        assert!(game.pixel_touch_crosshair());
++        game.ios_gamepad_attached = false;
++        game.ios_keyboard_mouse_mode = true;
++        assert!(game.pixel_touch_crosshair());
++    });
++}

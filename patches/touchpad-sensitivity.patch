@@ -1,0 +1,87 @@
+diff --git a/crates/horizon-client-render/src/touch/touchpad.rs b/crates/horizon-client-render/src/touch/touchpad.rs
+--- a/crates/horizon-client-render/src/touch/touchpad.rs
++++ b/crates/horizon-client-render/src/touch/touchpad.rs
+@@ -126,6 +126,20 @@ fn full_opacity() -> f32 {
+     1.0
+ }
+ 
++fn default_touch_sensitivity() -> f32 {
++    1.0
++}
++
++/// The launcher's 50%..200% look-drag speed. Missing or bad values keep the
++/// stock turn, and older files without the field stay at 100%.
++fn touch_sensitivity(value: f32) -> f32 {
++    if value.is_finite() {
++        value.clamp(0.5, 2.0)
++    } else {
++        default_touch_sensitivity()
++    }
++}
++
+ /// The scene's opacity times the control's own, both bounded to what can be
+ /// seen and edited. Missing values keep every earlier layout fully visible.
+ fn combined_opacity(scene: f32, control: f32) -> f32 {
+@@ -321,6 +335,8 @@ struct File {
+     movement: Movement,
+     #[serde(default)]
+     interaction: Interaction,
++    #[serde(default = "default_touch_sensitivity")]
++    sensitivity: f32,
+     #[serde(default = "full_opacity")]
+     opacity: f32,
+     #[serde(default)]
+@@ -333,6 +349,7 @@ struct File {
+ pub(super) struct Profile {
+     movement: Movement,
+     interaction: Interaction,
++    sensitivity: f32,
+     opacities: [f32; 3],
+     layouts: [Layout; 3],
+ }
+@@ -364,6 +381,7 @@ impl Profile {
+         (file.version == 1).then(|| Self {
+             movement: file.movement,
+             interaction: file.interaction,
++            sensitivity: touch_sensitivity(file.sensitivity),
+             opacities,
+             layouts: [
+                 Layout::parse(Context::World, file.layouts.world),
+@@ -377,6 +395,10 @@ impl Profile {
+         &self.layouts[context as usize]
+     }
+ 
++    fn sensitivity(&self) -> f32 {
++        self.sensitivity
++    }
++
+     fn opacity(&self, context: Context) -> f32 {
+         self.opacities[context as usize]
+     }
+@@ -642,6 +664,7 @@ impl TouchControls {
+         if selection == Some("touchpad") {
+             let profile = home.map_or_else(Profile::default, Profile::load);
+             controls.settings.experimental_pixel_touch = true;
++            controls.settings.sensitivity = profile.sensitivity();
+             controls.settings.bedrock_joystick = matches!(profile.movement, Movement::Joystick);
+             controls.settings.bedrock_crosshair =
+                 matches!(profile.interaction, Interaction::Crosshair);
+@@ -999,6 +1022,18 @@ mod tests {
+         assert!(!touchpad.visible(Control::Use));
+         assert!(!touchpad.visible(Control::Sprint));
+ 
++        // A file saved before the slider existed keeps the stock turn.
++        assert_eq!(touchpad.settings.sensitivity, 1.0);
++        for (saved, expected) in [("0.2", 0.5), ("1.35", 1.35), ("2.7", 2.0)] {
++            let profile = Profile::parse(
++                format!(r#"{{"version":1,"sensitivity":{saved},"layouts":{{}}}}"#).as_bytes(),
++            )
++            .unwrap();
++            assert_eq!(profile.sensitivity(), expected);
++        }
++        let missing = Profile::parse(br#"{"version":1,"layouts":{}}"#).unwrap();
++        assert_eq!(missing.sensitivity(), 1.0);
++
+         let keypad = TouchControls::load_ios_controller(Some(home.path()), Some("keypad"));
+         assert!(!keypad.has_touchpad());
+         assert!(keypad.uses_launcher_keypad());

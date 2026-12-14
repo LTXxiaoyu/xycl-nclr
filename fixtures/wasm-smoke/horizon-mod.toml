@@ -1,0 +1,12 @@
+id = "wasm_smoke"
+name = "WASM smoke"
+version = "0.1.0"
+description = "Release-verification minimod: proves the loader links a client mod through the packaged standard library and initializes it."
+authors = ["NCLR"]
+api = "0.2"
+side = "client"
+capabilities = ["registries"]
+
+[wasm]
+sha512 = "8daa4042d44c89a5bdace71e100e319af88203a0f3f625ad4b2b456543da22b97467b8477f003203d2a512b402a0db6227d26aac7adfc403d960bc1acc08da50"
+toolchain = "1.99.1 58cf8f9c35b355199727627d07ae34a4e2846d67"

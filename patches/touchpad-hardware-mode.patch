@@ -1,0 +1,471 @@
+diff --git a/crates/horizon-client-render/src/touch.rs b/crates/horizon-client-render/src/touch.rs
+index 9cbbf24..3e2d086 100644
+--- a/crates/horizon-client-render/src/touch.rs
++++ b/crates/horizon-client-render/src/touch.rs
+@@ -138,6 +138,8 @@ pub struct TouchControls {
+     fingers: BTreeMap<u64, (Role, [f32; 2])>,
+     touchpad: Option<touchpad::Profile>,
+     touchpad_contacts: touchpad::Contacts,
++    touchpad_hardware_mode: bool,
++    launcher_keypad: bool,
+     /// Presses that must reach the game even if released before the next poll.
+     pending: PadState,
+     /// Key or action presses for the game's key bindings: (token, down).
+@@ -269,6 +271,9 @@ impl TouchControls {
+     }
+ 
+     fn visible(&self, c: Control) -> bool {
++        if !self.show_world_touch_control(c) {
++            return false;
++        }
+         let visibility = self.settings.button_visibility[c as usize];
+         if self.settings.experimental_pixel_touch {
+             if self.hud_hidden && !Self::auxiliary_control(c) { return false; }
+diff --git a/crates/horizon-client-render/src/touch/touchpad.rs b/crates/horizon-client-render/src/touch/touchpad.rs
+index 87a161a..2f34dcb 100644
+--- a/crates/horizon-client-render/src/touch/touchpad.rs
++++ b/crates/horizon-client-render/src/touch/touchpad.rs
+@@ -164,6 +164,13 @@ struct Record {
+     trigger: Trigger,
+     #[serde(default)]
+     swipe: bool,
++    #[serde(default, rename = "showInKeyboardMouseMode")]
++    show_in_keyboard_mouse_mode: bool,
++}
++
++struct Builtin {
++    geometry: Geometry,
++    show_in_keyboard_mouse_mode: bool,
+ }
+ 
+ struct Button {
+@@ -173,11 +180,12 @@ struct Button {
+     background: Option<String>,
+     trigger: Trigger,
+     swipe: bool,
++    show_in_keyboard_mouse_mode: bool,
+ }
+ 
+ #[derive(Default)]
+ struct Layout {
+-    builtins: BTreeMap<usize, Geometry>,
++    builtins: BTreeMap<usize, Builtin>,
+     custom: Vec<Button>,
+ }
+ 
+@@ -203,7 +211,13 @@ impl Layout {
+                 },
+             };
+             if let Some(builtin) = builtin {
+-                layout.builtins.insert(builtin, record.geometry);
++                layout.builtins.insert(
++                    builtin,
++                    Builtin {
++                        geometry: record.geometry,
++                        show_in_keyboard_mouse_mode: record.show_in_keyboard_mouse_mode,
++                    },
++                );
+             } else if record.id.strip_prefix("custom-").is_some_and(uuid)
+                 && let Some(key) = record.key.as_deref()
+                 && let Some(binding) = Binding::parse(key, value.get("keys"))
+@@ -218,6 +232,7 @@ impl Layout {
+                         .filter(|file| file.strip_suffix(".png").is_some_and(uuid)),
+                     trigger: record.trigger,
+                     swipe: record.swipe,
++                    show_in_keyboard_mouse_mode: record.show_in_keyboard_mouse_mode,
+                 });
+             }
+         }
+@@ -596,6 +611,7 @@ impl TouchControls {
+                     .apply_launcher_keymap(&home.join("keymap.json"));
+             }
+             if selection == Some("keypad") {
++                controls.launcher_keypad = true;
+                 controls.settings.experimental_pixel_touch = false;
+             }
+         }
+@@ -606,6 +622,32 @@ impl TouchControls {
+         self.touchpad.is_some()
+     }
+ 
++    pub fn uses_launcher_keypad(&self) -> bool {
++        self.launcher_keypad
++    }
++
++    pub fn set_touchpad_hardware_mode(&mut self, attached: bool) {
++        self.touchpad_hardware_mode = attached && self.has_touchpad();
++    }
++
++    fn show_touchpad_builtin(&self, context: Context, index: usize) -> bool {
++        !self.touchpad_hardware_mode
++            || self.touchpad.as_ref().is_some_and(|profile| {
++                profile.layout(context).builtins.get(&index)
++                    .is_some_and(|button| button.show_in_keyboard_mouse_mode)
++            })
++    }
++
++    pub fn show_world_touch_control(&self, control: Control) -> bool {
++        // The D-pad's centre is part of the movement control in the editor.
++        let control = if self.double_tap_sneak(control) {
++            Control::Move
++        } else {
++            control
++        };
++        self.show_touchpad_builtin(Context::World, control as usize)
++    }
++
+     pub(super) fn touchpad_pixel_placement(&self, control: Control) -> Placement {
+         let aspect = self.aspect();
+         if self.double_tap_sneak(control) {
+@@ -631,7 +673,7 @@ impl TouchControls {
+         let geometry = layout
+             .builtins
+             .get(&(control as usize))
+-            .copied()
++            .map(|button| button.geometry)
+             .unwrap_or_else(|| world_geometry(control, aspect));
+         let mut placement = geometry.placement(aspect, control == Control::Move);
+         if paired && control == Control::Jump {
+@@ -656,7 +698,7 @@ impl TouchControls {
+         self.touchpad
+             .as_ref()
+             .and_then(|profile| profile.layout(context).builtins.get(&index))
+-            .copied()
++            .map(|button| button.geometry)
+             .unwrap_or(factory)
+             .placement(aspect, false)
+             .rect(aspect)
+@@ -701,6 +743,7 @@ impl TouchControls {
+             .iter()
+             .enumerate()
+             .rev()
++            .filter(|(_, button)| !self.touchpad_hardware_mode || button.show_in_keyboard_mouse_mode)
+             .find_map(|(index, button)| {
+                 let rect = button.geometry.placement(aspect, false).rect(aspect);
+                 layout::contains(rect, point).then_some((
+@@ -716,6 +759,7 @@ impl TouchControls {
+             [Input::Key(KeyCode::Escape), Input::Keyboard]
+                 .into_iter()
+                 .enumerate()
++                .filter(|(index, _)| self.show_touchpad_builtin(context, *index))
+                 .find_map(|(i, input)| {
+                     let rect = self.touchpad_menu_rect(context, i, aspect);
+                     layout::contains(rect, point).then_some((
+@@ -755,20 +799,8 @@ impl TouchControls {
+         let Some(profile) = &self.touchpad else {
+             return;
+         };
+-        let bounds = |[x, y, w, h]: [f32; 4]| {
+-            [
+-                x * batch.width,
+-                y * batch.height,
+-                w * batch.width,
+-                h * batch.height,
+-            ]
+-        };
+-        let button_bounds: Vec<_> = profile
+-            .layout(context)
+-            .custom
+-            .iter()
+-            .map(|button| bounds(button.geometry.placement(aspect, false).rect(aspect)))
+-            .collect();
++        let (width, height) = (batch.width, batch.height);
++        let bounds = |[x, y, w, h]: [f32; 4]| [x * width, y * height, w * width, h * height];
+         let pressed = |index| {
+             self.touchpad_contacts.context == Some(context)
+                 && self
+@@ -778,11 +810,13 @@ impl TouchControls {
+                     .flatten()
+                     .any(|contact| contact.index == index)
+         };
+-        if context != Context::World {
++        if context != Context::World && self.show_touchpad_builtin(context, 0) {
+             let escape = bounds(self.touchpad_menu_rect(context, 0, aspect));
+-            let keyboard = bounds(self.touchpad_menu_rect(context, 1, aspect));
+             super::bedrock::panel(batch, atlas, escape, pressed(usize::MAX), 1.0);
+             button_label(batch, atlas, escape, "ESC");
++        }
++        if context != Context::World && self.show_touchpad_builtin(context, 1) {
++            let keyboard = bounds(self.touchpad_menu_rect(context, 1, aspect));
+             super::bedrock::button(
+                 batch,
+                 atlas,
+@@ -792,13 +826,14 @@ impl TouchControls {
+                 1.0,
+             );
+         }
+-        for (index, (button, bounds)) in profile
++        for (index, button) in profile
+             .layout(context)
+             .custom
+             .iter()
+-            .zip(button_bounds)
+             .enumerate()
++            .filter(|(_, button)| !self.touchpad_hardware_mode || button.show_in_keyboard_mouse_mode)
+         {
++            let bounds = bounds(button.geometry.placement(aspect, false).rect(aspect));
+             let color = if pressed(index) {
+                 rgba(210, 210, 210, 255)
+             } else {
+@@ -956,10 +991,71 @@ mod tests {
+ 
+         let keypad = TouchControls::load_ios_controller(Some(home.path()), Some("keypad"));
+         assert!(!keypad.has_touchpad());
++        assert!(keypad.uses_launcher_keypad());
+         assert!(!keypad.settings.experimental_pixel_touch);
+         assert_eq!(keypad.settings.placement(Control::Move).center, [0.28, 0.8]);
+     }
+ 
++    #[test]
++    fn hardware_mode_filters_world_controls_and_restores_them_after_disconnect() {
++        let profile = Profile::parse(br#"{
++            "version": 1, "layouts": {"world": [
++                {"id":"jump","x":0.85,"y":0.75,"width":0.1,"height":0.1,
++                 "showInKeyboardMouseMode":true}
++            ]}
++        }"#);
++        let mut controls = TouchControls::load_ios_controller(None, Some("touchpad"));
++        controls.touchpad = profile;
++        controls.viewport(844, 390);
++        let jump = controls.placement(Control::Jump).center;
++        let pause = controls.placement(Control::Pause).center;
++        assert_eq!(controls.control_at(pause), Some(Control::Pause));
++
++        controls.set_touchpad_hardware_mode(true);
++        assert_eq!(controls.control_at(jump), Some(Control::Jump));
++        assert_eq!(controls.control_at(pause), None);
++        assert!(!controls.show_world_touch_control(Control::Keyboard));
++        assert!(!controls.visible(Control::Sneak));
++
++        controls.set_touchpad_hardware_mode(false);
++        assert_eq!(controls.control_at(pause), Some(Control::Pause));
++        assert!(controls.show_world_touch_control(Control::Keyboard));
++    }
++
++    #[test]
++    fn hardware_mode_respects_each_menu_button_and_ignores_hidden_overlaps() {
++        let profile = Profile::parse(br#"{
++            "version": 1, "layouts": {
++                "inventory": [
++                    {"id":"escape","x":0.1,"y":0.1,"width":0.1,"height":0.1,
++                     "showInKeyboardMouseMode":true},
++                    {"id":"custom-98c5dd43-cbd0-46c8-b927-d963b8b7eb13",
++                     "x":0.5,"y":0.5,"width":0.15,"height":0.1,
++                     "key":"Space","showInKeyboardMouseMode":true},
++                    {"id":"custom-98c5dd43-cbd0-46c8-b927-d963b8b7eb14",
++                     "x":0.5,"y":0.5,"width":0.15,"height":0.1,"key":"Enter"}
++                ]
++            }
++        }"#);
++        let mut controls = TouchControls {
++            touchpad: profile,
++            ..TouchControls::default()
++        };
++        controls.viewport(844, 390);
++        controls.set_touchpad_hardware_mode(true);
++        controls.reset_touchpad(Some(Context::Inventory));
++        let now = Instant::now();
++        let started = controls.touchpad_contact(1, TouchPhase::Started, [0.5, 0.5], now);
++        assert_eq!(started.edges, [Edge::Press(Input::Key(KeyCode::Space))]);
++        controls.touchpad_contact(1, TouchPhase::Ended, [0.5, 0.5], now);
++        assert!(controls.touchpad_contact(2, TouchPhase::Started, [0.1, 0.1], now).consumed);
++        let ended = controls.touchpad_contact(2, TouchPhase::Ended, [0.1, 0.1], now);
++        assert_eq!(ended.edges, [Edge::Click(Input::Key(KeyCode::Escape))]);
++        assert!(!controls.touchpad_contact(3, TouchPhase::Started, [0.18, 0.066], now).consumed);
++        controls.reset_touchpad(Some(Context::Pause));
++        assert!(!controls.touchpad_contact(4, TouchPhase::Started, [0.057, 0.066], now).consumed);
++    }
++
+     fn with_buttons(trigger: &str, swipe: bool, scene: &str) -> TouchControls {
+         let file = format!(
+             r#"{{
+diff --git a/crates/horizon-client/src/game.rs b/crates/horizon-client/src/game.rs
+index eb75f47..d953278 100644
+--- a/crates/horizon-client/src/game.rs
++++ b/crates/horizon-client/src/game.rs
+@@ -1203,7 +1203,7 @@ struct Game<'a> {
+     pixel_inventory: Option<pixel_touch::InventoryTouch>,
+     /// The touch attack trigger was down at the last frame.
+     touch_attack_down: bool,
+-    /// A keyboard or mouse is attached; the touch mapping stays hidden.
++    /// A hardware keyboard or mouse is attached to the iOS launcher.
+     ios_hardware_input: bool,
+     #[cfg(target_os = "ios")]
+     ios_hardware_mouse: bool,
+@@ -5346,31 +5346,31 @@ impl Game<'_> {
+         }
+         if self.screen == Screen::Playing && (show_hud || self.ui.hide_gui && self.touch.settings.experimental_pixel_touch) {
+             self.touch.viewport(batch.width as u32, batch.height as u32);
+-            if !self.hardware_input_attached() {
++            if !self.default_touch_ui_hidden() || self.touch.has_touchpad() {
+                 self.touch.draw(&mut batch, &self.gui.atlas);
+-                if !self.ui.hide_gui && !self.gui_takes_touch() && !self.touch.auxiliary_only {
+-                    self.touch.draw_touchpad(
+-                        &mut batch, &self.gui.atlas,
+-                        horizon_client_render::touch::touchpad::Context::World,
+-                        size[0].max(1) as f32 / size[1].max(1) as f32,
+-                    );
+-                }
++            }
++            if !self.ui.hide_gui && !self.gui_takes_touch() && !self.touch.auxiliary_only {
++                self.touch.draw_touchpad(
++                    &mut batch, &self.gui.atlas,
++                    horizon_client_render::touch::touchpad::Context::World,
++                    size[0].max(1) as f32 / size[1].max(1) as f32,
++                );
+             }
+         }
+-        self.draw_pixel_inventory_touch(&mut batch);
++        if !self.default_touch_ui_hidden() {
++            self.draw_pixel_inventory_touch(&mut batch);
++        }
+         // A visible pointer and back button for touch menus: the finger drags
+         // the cursor, a lift clicks where it sits, and the top-left ESC box
+         // leaves an inventory or pause screen.
+         if self.screen != Screen::Playing {
+             let menu_inventory = matches!(self.screen, Screen::Inventory | Screen::Creative);
+-            if let Some(context) = self.touchpad_menu_context()
+-                && !self.hardware_input_attached()
+-            {
++            if let Some(context) = self.touchpad_menu_context() {
+                 self.touch.draw_touchpad(
+                     &mut batch, &self.gui.atlas, context,
+                     size[0].max(1) as f32 / size[1].max(1) as f32,
+                 );
+-            } else if !self.hardware_input_attached() {
++            } else if !self.default_touch_ui_hidden() {
+                 self.touch.draw_menu_escape(&mut batch, &self.gui.atlas, menu_inventory);
+                 let menu_screen = match self.screen {
+                     Screen::Inventory | Screen::Creative => Some(0),
+@@ -10350,9 +10350,13 @@ impl Game<'_> {
+                         let attached = crate::entry::ios_hardware_input();
+                         if attached != self.ios_hardware_input {
+                             self.ios_hardware_input = attached;
+-                            if attached {
++                            self.touch.set_touchpad_hardware_mode(attached);
++                            if self.default_touch_ui_hidden() {
+                                 self.touch.clear();
++                                self.clear_pixel_touch();
++                                self.pixel_inventory = None;
+                                 self.pad.inject_state(Default::default());
++                                self.reset_touchpad_context(event_loop, None);
+                             }
+                         }
+                         let mouse = crate::entry::ios_hardware_mouse();
+diff --git a/crates/horizon-client/src/game/interface/pointer_capture.rs b/crates/horizon-client/src/game/interface/pointer_capture.rs
+index d712946..9fed956 100644
+--- a/crates/horizon-client/src/game/interface/pointer_capture.rs
++++ b/crates/horizon-client/src/game/interface/pointer_capture.rs
+@@ -13,6 +13,10 @@ impl Game<'_> {
+         self.ios_hardware_input
+     }
+ 
++    pub(super) fn default_touch_ui_hidden(&self) -> bool {
++        self.hardware_input_attached() && !self.touch.uses_launcher_keypad()
++    }
++
+     /// Whether a GUI owns touches: a screen, the title, a dialog, the sign
+     /// editor or a server prompt. Only a bare world uses the on-screen
+     /// controls; everywhere else a finger has to click like a mouse, or the
+@@ -32,8 +36,13 @@ impl Game<'_> {
+     /// The persistent on-screen keyboard button, in the frame's GUI pixels.
+     /// Its saved `keyboard` placement comes from the launcher's touch editor.
+     pub(crate) fn keyboard_button_rect(&self, width: f32, height: f32) -> Option<[f32; 4]> {
+-        if self.hardware_input_attached() || self.touchpad_menu_context().is_some()
++        use horizon_client_render::touch::Control;
++        if self.touchpad_menu_context().is_some()
+             || self.touch.has_touchpad() && self.ui.hide_gui && !self.gui_takes_touch()
++            || self.default_touch_ui_hidden()
++                && (!self.touch.has_touchpad()
++                    || self.gui_takes_touch()
++                    || !self.touch.show_world_touch_control(Control::Keyboard))
+         {
+             return None;
+         }
+@@ -129,22 +138,33 @@ impl Game<'_> {
+             self.touch.ignore(touch.id as u64);
+             return;
+         }
+-        if self.route_touchpad_event(event_loop, touch) || self.hardware_input_attached() {
++        if self.route_touchpad_event(event_loop, touch) {
+             return;
+         }
+-        if self.pixel_hotbar_touch(touch, point, [width, height]) {
++        let started = touch.phase == winit::event::TouchPhase::Started;
++        let ended = touch.phase == winit::event::TouchPhase::Ended;
++        let hide_default = self.default_touch_ui_hidden();
++        if hide_default {
++            // Only the remaining controls may start a touch in keyboard/mouse mode.
++            let on_control = if started {
++                self.touch.control_at(point).is_some()
++            } else {
++                self.touch.owns_pointer(touch.id as u64)
++            };
++            if !self.touch.has_touchpad() || !on_control {
++                return;
++            }
++        } else if self.pixel_hotbar_touch(touch, point, [width, height]) {
+             return;
+         }
+         if touch.phase == winit::event::TouchPhase::Cancelled {
+             self.touch.cancel(touch.id as u64);
+             return;
+         }
+-        let started = touch.phase == winit::event::TouchPhase::Started;
+-        let ended = touch.phase == winit::event::TouchPhase::Ended;
+         // Tapping the hotbar picks its slot. Ask the HUD for its real GUI
+         // geometry: the bar is 182x22 GUI pixels, centred at the bottom, so a
+         // normalized strip is off by the GUI scale and the side margins.
+-        if started && !(self.touch.settings.experimental_pixel_touch && self.ui.hide_gui) {
++        if started && !hide_default && !(self.touch.settings.experimental_pixel_touch && self.ui.hide_gui) {
+             let gui = horizon_client_render::hud::HudBatch::new(
+                 [width, height],
+                 self.settings.gui_scale_inputs(),
+@@ -755,7 +775,7 @@ impl Game<'_> {
+     }
+ 
+     fn active_touchpad_context(&self) -> Option<TouchpadContext> {
+-        if !self.touch.has_touchpad() || !self.focused || self.hardware_input_attached() {
++        if !self.touch.has_touchpad() || !self.focused {
+             return None;
+         }
+         if self.gui_takes_touch() {
+diff --git a/crates/horizon-client/src/game/runtime/loading_screen.rs b/crates/horizon-client/src/game/runtime/loading_screen.rs
+index 82591c4..6560f75 100644
+--- a/crates/horizon-client/src/game/runtime/loading_screen.rs
++++ b/crates/horizon-client/src/game/runtime/loading_screen.rs
+@@ -586,7 +586,6 @@ impl ApplicationHandler for App {
+                     game.host.menu_escape_touch = None;
+                 }
+                 if touch.phase == winit::event::TouchPhase::Started
+-                    && !game.host.hardware_input_attached()
+                     && game.host.screen == Screen::Playing
+                     && game.host.title.is_none()
+                 {
+@@ -678,7 +677,7 @@ impl ApplicationHandler for App {
+                     _ => None,
+                 };
+                 if let Some(menu_screen) = menu_screen
+-                    && !game.host.hardware_input_attached()
++                    && !game.host.default_touch_ui_hidden()
+                 {
+                     game.host.touch.viewport(size[0].max(1), size[1].max(1));
+                     let point = [x / gui.width.max(1.0), y / gui.height.max(1.0)];
+@@ -719,7 +718,7 @@ impl ApplicationHandler for App {
+                         }
+                     }
+                 }
+-                if !game.host.hardware_input_attached() {
++                if !game.host.default_touch_ui_hidden() {
+                     if let Some([kx, ky, kw, kh]) =
+                         game.host.keyboard_button_rect(gui.width, gui.height)
+                     {
+@@ -744,7 +743,7 @@ impl ApplicationHandler for App {
+         }
+         if matches!(&event, WindowEvent::Touch(_))
+             && let App::Ready(game) = self
+-            && game.host.hardware_input_attached()
++            && game.host.default_touch_ui_hidden()
+             && game.host.menu_mouse_touch.is_none()
+         {
+             return;

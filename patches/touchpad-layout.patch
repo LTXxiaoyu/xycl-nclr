@@ -1,0 +1,2008 @@
+diff --git a/crates/horizon-client-input/src/held.rs b/crates/horizon-client-input/src/held.rs
+index 03e7bc1..dce9b5f 100644
+--- a/crates/horizon-client-input/src/held.rs
++++ b/crates/horizon-client-input/src/held.rs
+@@ -13,6 +13,7 @@ pub enum Source {
+     /// The keyboard and mouse.
+     Keyboard,
+     Pad,
++    Touchpad,
+     /// `horizon-ctl`'s `key` and `mouse` and the agent commands that walk and click.
+     Agent,
+     /// A mod's `set_mapping_down`.
+@@ -26,6 +27,7 @@ impl Source {
+             Source::Pad => 2,
+             Source::Agent => 4,
+             Source::Mod => 8,
++            Source::Touchpad => 16,
+         }
+     }
+ }
+diff --git a/crates/horizon-client-render/src/hud.rs b/crates/horizon-client-render/src/hud.rs
+index ff37889..c6173fa 100644
+--- a/crates/horizon-client-render/src/hud.rs
++++ b/crates/horizon-client-render/src/hud.rs
+@@ -1406,9 +1406,19 @@ impl HudAtlas {
+             let (width, height, rgba) = decode_bytes(png)?;
+             images.push(((*name).to_owned(), width, height, rgba));
+         }
++        images.extend(crate::touch::touchpad::atlas_images());
+         images.sort_by(|a, b| b.2.cmp(&a.2).then(b.1.cmp(&a.1)));
+         let (width, placements, glyph_region) =
+             Self::layout_leaving_out(&mut images, &mut animated, &cit_names, MAX_ATLAS_SIZE)
++                .or_else(|error| {
++                    let before = images.len();
++                    images.retain(|(name, ..)| !crate::touch::touchpad::uploaded_sprite(name));
++                    if images.len() == before {
++                        return Err(error);
++                    }
++                    log::warn!("HUD atlas has no room for uploaded touchpad art: {error}");
++                    Self::layout_leaving_out(&mut images, &mut animated, &cit_names, MAX_ATLAS_SIZE)
++                })
+                 .or_else(|error| -> Result<_> {
+                     let models = reducible_model_sprites(root, &images, &bordered);
+                     let layout = Self::layout_reducing_models(
+diff --git a/crates/horizon-client-render/src/touch.rs b/crates/horizon-client-render/src/touch.rs
+index 652085f..9cbbf24 100644
+--- a/crates/horizon-client-render/src/touch.rs
++++ b/crates/horizon-client-render/src/touch.rs
+@@ -15,6 +15,7 @@ mod draw;
+ mod pixel;
+ pub(crate) mod bedrock;
+ mod pixel_controls;
++pub mod touchpad;
+ pub mod layout;
+ pub use aim::{
+     attack_indicator, camera_delta, hotbar_slot, item_places_entity_on_tap, item_uses_on_tap,
+@@ -135,6 +136,8 @@ pub struct TouchControls {
+     pub perspective_requested: bool,
+     pub keyboard_requested: bool,
+     fingers: BTreeMap<u64, (Role, [f32; 2])>,
++    touchpad: Option<touchpad::Profile>,
++    touchpad_contacts: touchpad::Contacts,
+     /// Presses that must reach the game even if released before the next poll.
+     pending: PadState,
+     /// Key or action presses for the game's key bindings: (token, down).
+diff --git a/crates/horizon-client-render/src/touch/layout.rs b/crates/horizon-client-render/src/touch/layout.rs
+index c862c37..ea75d7b 100644
+--- a/crates/horizon-client-render/src/touch/layout.rs
++++ b/crates/horizon-client-render/src/touch/layout.rs
+@@ -107,7 +107,7 @@ impl Control {
+     /// The control the NCLR launcher's `keymap.json` id moves, if it maps to
+     /// one of the built-in touch controls. The four movement ids share the
+     /// joystick: the launcher draws them as one pad, the game has one stick.
+-    fn from_launcher_id(id: &str) -> Option<Self> {
++    pub(super) fn from_launcher_id(id: &str) -> Option<Self> {
+         match id {
+             "move" | "forward" | "back" | "left" | "right" => Some(Self::Move),
+             "sprint" => Some(Self::Sprint),
+diff --git a/crates/horizon-client-render/src/touch/pixel_controls.rs b/crates/horizon-client-render/src/touch/pixel_controls.rs
+index cf86695..c019faf 100644
+--- a/crates/horizon-client-render/src/touch/pixel_controls.rs
++++ b/crates/horizon-client-render/src/touch/pixel_controls.rs
+@@ -45,6 +45,9 @@ impl TouchControls {
+ 
+     /// The pad occupies three square cells and keeps a margin around the screen edges.
+     pub(super) fn pixel_placement(&self, control: Control) -> Placement {
++        if self.has_touchpad() {
++            return self.touchpad_pixel_placement(control);
++        }
+         let aspect = self.aspect().max(0.1);
+         let mut saved = self.settings.placement(control);
+         let top_controls = [
+diff --git a/crates/horizon-client-render/src/touch/touchpad.rs b/crates/horizon-client-render/src/touch/touchpad.rs
+new file mode 100644
+index 0000000..87a161a
+--- /dev/null
++++ b/crates/horizon-client-render/src/touch/touchpad.rs
+@@ -0,0 +1,1056 @@
++//! NCLR's versioned iOS touchpad profile, shared by drawing and hit testing.
++use super::{Control, Placement, TouchControls, layout};
++use crate::hud::{HudAtlas, HudBatch, Rect, rgba};
++use serde::Deserialize;
++use std::collections::{BTreeMap, HashSet};
++use std::io::Read;
++use std::path::Path;
++use std::sync::Arc;
++use std::time::{Duration, Instant};
++use winit::event::{MouseButton, TouchPhase};
++use winit::keyboard::KeyCode;
++
++pub const CONTROLLER_ENV: &str = "HORIZON_IOS_TOUCH_CONTROLLER";
++const DEFAULT_ART: &str = "horizon/touchpad/default";
++const UPLOAD_PREFIX: &str = "horizon/touchpad/upload/";
++const MAX_PNG_SIDE: u32 = 2048;
++const PNG_TEXEL_BUDGET: u32 = 4 * 1024 * 1024;
++
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub enum Context {
++    World,
++    Inventory,
++    Pause,
++}
++
++#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
++pub enum Input {
++    Key(KeyCode),
++    Mouse(MouseButton),
++    Keyboard,
++}
++
++impl Input {
++    fn is_chord_modifier(self) -> bool {
++        self.is_modifier() || self == Self::Key(KeyCode::F3)
++    }
++
++    fn is_modifier(self) -> bool {
++        matches!(
++            self,
++            Self::Key(
++                KeyCode::ShiftLeft | KeyCode::ShiftRight
++                | KeyCode::ControlLeft | KeyCode::ControlRight
++                | KeyCode::AltLeft | KeyCode::AltRight
++                | KeyCode::SuperLeft | KeyCode::SuperRight
++            )
++        )
++    }
++}
++
++#[derive(Clone, Debug, PartialEq, Eq)]
++enum Binding {
++    Single(Input),
++    Combo(Arc<[Input]>),
++}
++
++impl Binding {
++    fn parse(key: &str, keys: Option<&serde_json::Value>) -> Option<Self> {
++        let single = launcher_input(key)?;
++        let Some(keys) = keys else {
++            return Some(Self::Single(single));
++        };
++        let mut inputs = Vec::new();
++        for key in keys.as_array()? {
++            let input = launcher_input(key.as_str()?)?;
++            if !inputs.contains(&input) {
++                inputs.push(input);
++            }
++        }
++        if inputs.is_empty() {
++            return None;
++        }
++        // Keep the selected order within each group.
++        inputs.sort_by_key(|input| match *input {
++            input if input.is_modifier() => 0,
++            Input::Key(KeyCode::F3) => 1,
++            _ => 2,
++        });
++        Some(Self::Combo(inputs.into()))
++    }
++
++    fn inputs(&self) -> &[Input] {
++        match self {
++            Self::Single(input) => std::slice::from_ref(input),
++            Self::Combo(inputs) => inputs,
++        }
++    }
++}
++
++#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq)]
++#[serde(rename_all = "lowercase")]
++enum Trigger {
++    Tap,
++    #[default]
++    Hold,
++    Repeat,
++}
++
++#[derive(Clone, Copy, Debug, Default, Deserialize)]
++#[serde(rename_all = "lowercase")]
++enum Movement {
++    #[default]
++    Dpad,
++    Joystick,
++}
++
++#[derive(Clone, Copy, Debug, Default, Deserialize)]
++#[serde(rename_all = "lowercase")]
++enum Interaction {
++    #[default]
++    Touch,
++    Crosshair,
++}
++
++#[derive(Clone, Copy, Debug, Deserialize)]
++struct Geometry {
++    x: f32,
++    y: f32,
++    width: f32,
++    height: f32,
++}
++
++impl Geometry {
++    fn valid(self) -> bool {
++        [self.x, self.y, self.width, self.height]
++            .into_iter()
++            .all(f32::is_finite)
++            && self.width > 0.0
++            && self.height > 0.0
++    }
++
++    fn placement(self, aspect: f32, square: bool) -> Placement {
++        // Placement uses viewport-height units. Convert the shorter side
++        // once, then use the same fitted rect for drawing and touch routing.
++        let unit = aspect.min(1.0);
++        let width = self.width.min(1.0) * unit;
++        let height = if square {
++            width
++        } else {
++            self.height.min(1.0) * unit
++        };
++        Placement {
++            center: [
++                self.x
++                    .clamp(width / aspect / 2.0, 1.0 - width / aspect / 2.0),
++                self.y.clamp(height / 2.0, 1.0 - height / 2.0),
++            ],
++            size: height,
++            width,
++            opacity: 1.0,
++        }
++    }
++}
++
++#[derive(Deserialize)]
++struct Record {
++    id: String,
++    #[serde(flatten)]
++    geometry: Geometry,
++    key: Option<String>,
++    label: Option<String>,
++    background: Option<String>,
++    #[serde(default)]
++    trigger: Trigger,
++    #[serde(default)]
++    swipe: bool,
++}
++
++struct Button {
++    geometry: Geometry,
++    binding: Binding,
++    label: String,
++    background: Option<String>,
++    trigger: Trigger,
++    swipe: bool,
++}
++
++#[derive(Default)]
++struct Layout {
++    builtins: BTreeMap<usize, Geometry>,
++    custom: Vec<Button>,
++}
++
++impl Layout {
++    fn parse(context: Context, records: Vec<serde_json::Value>) -> Self {
++        let mut layout = Self::default();
++        let mut ids = HashSet::new();
++        for value in records {
++            let Ok(record) = Record::deserialize(&value) else {
++                continue;
++            };
++            if !record.geometry.valid() {
++                continue;
++            }
++            let builtin = match context {
++                Context::World => Control::from_launcher_id(&record.id)
++                    .filter(|control| *control != Control::Move || record.id == "move")
++                    .map(|control| control as usize),
++                _ => match record.id.as_str() {
++                    "escape" => Some(0),
++                    "keyboard" => Some(1),
++                    _ => None,
++                },
++            };
++            if let Some(builtin) = builtin {
++                layout.builtins.insert(builtin, record.geometry);
++            } else if record.id.strip_prefix("custom-").is_some_and(uuid)
++                && let Some(key) = record.key.as_deref()
++                && let Some(binding) = Binding::parse(key, value.get("keys"))
++                && ids.insert(record.id)
++            {
++                layout.custom.push(Button {
++                    geometry: record.geometry,
++                    binding,
++                    label: record.label.unwrap_or_else(|| key.to_owned()),
++                    background: record
++                        .background
++                        .filter(|file| file.strip_suffix(".png").is_some_and(uuid)),
++                    trigger: record.trigger,
++                    swipe: record.swipe,
++                });
++            }
++        }
++        layout
++    }
++}
++
++fn uuid(value: &str) -> bool {
++    value.len() == 36
++        && value.bytes().enumerate().all(|(index, byte)| {
++            if matches!(index, 8 | 13 | 18 | 23) {
++                byte == b'-'
++            } else {
++                byte.is_ascii_hexdigit()
++            }
++        })
++}
++
++fn launcher_input(label: &str) -> Option<Input> {
++    let label = label.trim().to_ascii_lowercase();
++    let key = match label.as_str() {
++        "mouseleft" => return Some(Input::Mouse(MouseButton::Left)),
++        "mouseright" => return Some(Input::Mouse(MouseButton::Right)),
++        "mousemiddle" => return Some(Input::Mouse(MouseButton::Middle)),
++        "keyboard" | "键盘" => return Some(Input::Keyboard),
++        "esc" => "escape",
++        "ctrl" | "control" => "left.control",
++        "shift" => "left.shift",
++        "alt" | "option" => "left.alt",
++        "cmd" | "command" | "super" => "left.win",
++        "return" => "enter",
++        "arrowup" => "up",
++        "arrowdown" => "down",
++        "arrowleft" => "left",
++        "arrowright" => "right",
++        "backtab" => "tab",
++        other => other,
++    };
++    horizon_client_input::keybinds::key_code(&format!("key.keyboard.{key}")).map(Input::Key)
++}
++
++#[derive(Default, Deserialize)]
++#[serde(default)]
++struct Rows {
++    world: Vec<serde_json::Value>,
++    inventory: Vec<serde_json::Value>,
++    pause: Vec<serde_json::Value>,
++}
++
++#[derive(Deserialize)]
++struct File {
++    version: u32,
++    #[serde(default)]
++    movement: Movement,
++    #[serde(default)]
++    interaction: Interaction,
++    #[serde(default)]
++    layouts: Rows,
++}
++
++#[derive(Default)]
++pub(super) struct Profile {
++    movement: Movement,
++    interaction: Interaction,
++    layouts: [Layout; 3],
++}
++
++impl Profile {
++    fn load(home: &Path) -> Self {
++        let result = std::fs::read(home.join("touchpad.json"));
++        match result {
++            Ok(bytes) => Self::parse(&bytes).unwrap_or_else(|| {
++                log::warn!("Invalid touchpad.json version or settings; using factory touchpad");
++                Self::default()
++            }),
++            Err(error) => {
++                if error.kind() != std::io::ErrorKind::NotFound {
++                    log::warn!("Could not read touchpad.json: {error}");
++                }
++                Self::default()
++            }
++        }
++    }
++
++    fn parse(bytes: &[u8]) -> Option<Self> {
++        let file: File = serde_json::from_slice(bytes).ok()?;
++        (file.version == 1).then(|| Self {
++            movement: file.movement,
++            interaction: file.interaction,
++            layouts: [
++                Layout::parse(Context::World, file.layouts.world),
++                Layout::parse(Context::Inventory, file.layouts.inventory),
++                Layout::parse(Context::Pause, file.layouts.pause),
++            ],
++        })
++    }
++
++    fn layout(&self, context: Context) -> &Layout {
++        &self.layouts[context as usize]
++    }
++}
++
++fn world_geometry(control: Control, aspect: f32) -> Geometry {
++    let (x, y, size) = match control {
++        Control::Move => (0.14, 0.74, 0.48),
++        Control::Sprint => (0.30, 0.90, 0.16),
++        Control::Jump => (0.86, 0.78, 0.16),
++        Control::Sneak => (0.72, 0.88, 0.09),
++        Control::Attack => (0.86, 0.61, 0.16),
++        Control::Use => (0.86, 0.45, 0.16),
++        Control::Inventory => (0.73, 0.95, 0.075),
++        Control::Offhand => (0.80, 0.96, 0.075),
++        Control::Shield => (0.92, 0.36, 0.12),
++        Control::Keyboard => (0.66, 0.12, 0.075),
++        Control::Pause
++        | Control::Chat
++        | Control::Settings
++        | Control::Debug
++        | Control::Perspective => {
++            let index = match control {
++                Control::Pause => -2.0,
++                Control::Chat => -1.0,
++                Control::Settings => 0.0,
++                Control::Debug => 1.0,
++                _ => 2.0,
++            };
++            let size = 0.075;
++            (
++                0.5 + index * size * 1.04 / aspect.max(1.0),
++                (size / 2.0 + 0.012) * aspect.min(1.0),
++                size,
++            )
++        }
++    };
++    Geometry {
++        x,
++        y,
++        width: size,
++        height: size,
++    }
++}
++
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub enum Edge {
++    Press(Input),
++    ComboPress(Input),
++    Release(Input),
++    Click(Input),
++    // Combo modifiers also participate in the game's live modifier word.
++    Modifier(KeyCode, bool),
++}
++
++const REPEAT_DELAY: Duration = Duration::from_millis(350);
++const REPEAT_INTERVAL: Duration = Duration::from_millis(100);
++
++struct Contact {
++    index: usize,
++    binding: Binding,
++    trigger: Trigger,
++    rect: [f32; 4],
++    previous: [f32; 2],
++    swipe: bool,
++    inside: bool,
++    next_repeat: Instant,
++}
++
++#[derive(Default)]
++pub(super) struct Contacts {
++    context: Option<Context>,
++    // Keep cancelled fingers claimed until their release. A release must
++    // never become an inventory click after the button changed screens.
++    fingers: BTreeMap<u64, Option<Contact>>,
++}
++
++#[derive(Default)]
++pub struct Delivery {
++    pub consumed: bool,
++    pub edges: Vec<Edge>,
++    pub swipe: [f32; 2],
++}
++
++impl Contacts {
++    fn reset(&mut self, context: Option<Context>) -> Vec<Edge> {
++        self.context = context;
++        let holds: Vec<_> = self
++            .fingers
++            .values_mut()
++            .filter_map(Option::take)
++            .filter(|contact| contact.trigger == Trigger::Hold)
++            .map(|contact| contact.binding)
++            .collect();
++        self.release_holds(&holds)
++    }
++
++    fn holds(&self) -> impl Iterator<Item = &Binding> {
++        self.fingers
++            .values()
++            .flatten()
++            .filter(|contact| contact.trigger == Trigger::Hold)
++            .map(|contact| &contact.binding)
++    }
++
++    fn held(&self, input: Input) -> bool {
++        self.holds().any(|binding| match binding {
++            Binding::Single(key) => *key == input,
++            Binding::Combo(inputs) => input != Input::Keyboard && inputs.contains(&input),
++        })
++    }
++
++    fn combo_modifier_held(&self, input: Input) -> bool {
++        self.holds().any(|binding| {
++            matches!(binding, Binding::Combo(inputs) if inputs.contains(&input))
++        })
++    }
++
++    fn press(&self, binding: &Binding, hold: bool, keyboard: bool) -> Vec<Edge> {
++        let inputs = match binding {
++            Binding::Single(input) => {
++                return if !hold {
++                    vec![Edge::Click(*input)]
++                } else if !self.held(*input) {
++                    vec![Edge::Press(*input)]
++                } else {
++                    Vec::new()
++                };
++            }
++            Binding::Combo(inputs) => inputs,
++        };
++        let mut edges = Vec::new();
++        for &input in inputs.iter().filter(|&&input| input != Input::Keyboard) {
++            if let Input::Key(key) = input
++                && input.is_modifier()
++                && !self.combo_modifier_held(input)
++            {
++                edges.push(Edge::Modifier(key, true));
++            }
++            // A click can retrigger an ordinary key another finger holds.
++            // A held modifier already serves the chord and must not toggle again.
++            if !self.held(input) || (!hold && !input.is_chord_modifier()) {
++                edges.push(Edge::ComboPress(input));
++            }
++        }
++        if keyboard && inputs.contains(&Input::Keyboard) {
++            edges.push(Edge::Press(Input::Keyboard));
++        }
++        if !hold {
++            edges.extend(self.release_holds(std::slice::from_ref(binding)));
++        }
++        edges
++    }
++
++    fn release_holds(&self, bindings: &[Binding]) -> Vec<Edge> {
++        let mut released = HashSet::new();
++        let mut modifiers = HashSet::new();
++        let mut edges = Vec::new();
++        for binding in bindings {
++            for &input in binding.inputs().iter().rev() {
++                if input == Input::Keyboard {
++                    continue;
++                }
++                if released.insert(input) && !self.held(input) {
++                    edges.push(Edge::Release(input));
++                }
++                if let Binding::Combo(_) = binding
++                    && let Input::Key(key) = input
++                    && input.is_modifier()
++                    && modifiers.insert(key)
++                    && !self.combo_modifier_held(input)
++                {
++                    edges.push(Edge::Modifier(key, false));
++                }
++            }
++        }
++        // A reset can release several chords at once. Finish all ordinary
++        // releases before letting go of any modifier.
++        edges.sort_by_key(|edge| match *edge {
++            Edge::Release(input) if !input.is_chord_modifier() => 0,
++            Edge::Release(Input::Key(KeyCode::F3)) => 1,
++            _ => 2,
++        });
++        edges
++    }
++
++    fn begin(&mut self, id: u64, contact: Contact) -> Delivery {
++        let edges = match contact.trigger {
++            Trigger::Hold => self.press(&contact.binding, true, true),
++            Trigger::Repeat => self.press(&contact.binding, false, true),
++            Trigger::Tap => Vec::new(),
++        };
++        self.fingers.insert(id, Some(contact));
++        Delivery {
++            consumed: true,
++            edges,
++            ..Delivery::default()
++        }
++    }
++
++    fn update(&mut self, id: u64, phase: TouchPhase, point: [f32; 2]) -> Delivery {
++        let Some(finger) = self.fingers.get_mut(&id) else {
++            return Delivery::default();
++        };
++        let mut result = Delivery {
++            consumed: true,
++            ..Delivery::default()
++        };
++        match phase {
++            TouchPhase::Moved => {
++                if let Some(contact) = finger {
++                    contact.inside &= layout::contains(contact.rect, point);
++                    if contact.swipe {
++                        result.swipe = [
++                            point[0] - contact.previous[0],
++                            point[1] - contact.previous[1],
++                        ];
++                    }
++                    contact.previous = point;
++                }
++            }
++            TouchPhase::Ended | TouchPhase::Cancelled => {
++                if let Some(Some(contact)) = self.fingers.remove(&id) {
++                    result.edges = match contact.trigger {
++                        Trigger::Hold => self.release_holds(std::slice::from_ref(&contact.binding)),
++                        Trigger::Tap
++                            if phase == TouchPhase::Ended
++                                && contact.inside
++                                && layout::contains(contact.rect, point) =>
++                        {
++                            self.press(&contact.binding, false, true)
++                        }
++                        _ => Vec::new(),
++                    };
++                }
++            }
++            TouchPhase::Started => {}
++        }
++        result
++    }
++
++    fn repeats(&mut self, now: Instant) -> Vec<Vec<Edge>> {
++        let mut bindings = Vec::new();
++        for contact in self.fingers.values_mut().flatten() {
++            if contact.trigger == Trigger::Repeat && contact.inside && now >= contact.next_repeat {
++                contact.next_repeat = now + REPEAT_INTERVAL;
++                if !bindings.contains(&contact.binding) {
++                    bindings.push(contact.binding.clone());
++                }
++            }
++        }
++        bindings
++            .iter()
++            .map(|binding| self.press(binding, false, false))
++            .collect()
++    }
++}
++
++impl TouchControls {
++    pub fn load_ios_controller(home: Option<&Path>, selection: Option<&str>) -> Self {
++        let mut controls = Self::default();
++        if selection == Some("touchpad") {
++            let profile = home.map_or_else(Profile::default, Profile::load);
++            controls.settings.experimental_pixel_touch = true;
++            controls.settings.bedrock_joystick = matches!(profile.movement, Movement::Joystick);
++            controls.settings.bedrock_crosshair =
++                matches!(profile.interaction, Interaction::Crosshair);
++            controls.settings.sprint_button = controls.settings.bedrock_joystick;
++            controls.settings.offhand_button = profile
++                .layout(Context::World)
++                .builtins
++                .contains_key(&(Control::Offhand as usize));
++            controls.settings.launcher_trigger_modes = true;
++            controls.touchpad = Some(profile);
++        } else {
++            if let Some(home) = home {
++                controls
++                    .settings
++                    .apply_launcher_keymap(&home.join("keymap.json"));
++            }
++            if selection == Some("keypad") {
++                controls.settings.experimental_pixel_touch = false;
++            }
++        }
++        controls
++    }
++
++    pub fn has_touchpad(&self) -> bool {
++        self.touchpad.is_some()
++    }
++
++    pub(super) fn touchpad_pixel_placement(&self, control: Control) -> Placement {
++        let aspect = self.aspect();
++        if self.double_tap_sneak(control) {
++            let movement = self.touchpad_pixel_placement(Control::Move);
++            return Placement {
++                size: movement.size / 3.0,
++                width: movement.width / 3.0,
++                ..movement
++            };
++        }
++        let layout = self
++            .touchpad
++            .as_ref()
++            .expect("touchpad controller")
++            .layout(Context::World);
++        let paired = (self.vertical_movement || self.swimming || self.mounted)
++            && !layout.builtins.contains_key(&(Control::Sneak as usize));
++        if paired && control == Control::Sneak {
++            let mut jump = self.touchpad_pixel_placement(Control::Jump);
++            jump.center[1] += 1.04 * jump.size;
++            return jump;
++        }
++        let geometry = layout
++            .builtins
++            .get(&(control as usize))
++            .copied()
++            .unwrap_or_else(|| world_geometry(control, aspect));
++        let mut placement = geometry.placement(aspect, control == Control::Move);
++        if paired && control == Control::Jump {
++            // Fit both buttons below the edited anchor before drawing descent.
++            let scale = (1.0 / (2.04 * placement.size)).min(1.0);
++            placement.size *= scale;
++            placement.width *= scale;
++            let half = placement.size / 2.0;
++            let bottom = (1.0 - placement.size * 1.54).max(half);
++            placement.center[1] = placement.center[1].clamp(half, bottom);
++        }
++        placement
++    }
++
++    fn touchpad_menu_rect(&self, context: Context, index: usize, aspect: f32) -> [f32; 4] {
++        let factory = Geometry {
++            x: if index == 0 { 0.057 } else { 0.18 },
++            y: 0.066,
++            width: 0.2024,
++            height: 0.092,
++        };
++        self.touchpad
++            .as_ref()
++            .and_then(|profile| profile.layout(context).builtins.get(&index))
++            .copied()
++            .unwrap_or(factory)
++            .placement(aspect, false)
++            .rect(aspect)
++    }
++
++    pub fn touchpad_context(&self) -> Option<Context> {
++        self.touchpad_contacts.context
++    }
++
++    pub fn reset_touchpad(&mut self, context: Option<Context>) -> Vec<Edge> {
++        self.touchpad_contacts.reset(context)
++    }
++
++    pub fn touchpad_input_held(&self, input: Input) -> bool {
++        self.touchpad_contacts.held(input)
++    }
++
++    pub fn touchpad_repeats(&mut self, now: Instant) -> Vec<Vec<Edge>> {
++        self.touchpad_contacts.repeats(now)
++    }
++
++    pub fn touchpad_contact(
++        &mut self,
++        id: u64,
++        phase: TouchPhase,
++        point: [f32; 2],
++        now: Instant,
++    ) -> Delivery {
++        let Some(profile) = &self.touchpad else {
++            return Delivery::default();
++        };
++        if phase != TouchPhase::Started {
++            return self.touchpad_contacts.update(id, phase, point);
++        }
++        let Some(context) = self.touchpad_contacts.context else {
++            return Delivery::default();
++        };
++        let aspect = self.aspect();
++        let custom = profile
++            .layout(context)
++            .custom
++            .iter()
++            .enumerate()
++            .rev()
++            .find_map(|(index, button)| {
++                let rect = button.geometry.placement(aspect, false).rect(aspect);
++                layout::contains(rect, point).then_some((
++                    index,
++                    rect,
++                    button.binding.clone(),
++                    button.trigger,
++                    button.swipe,
++                ))
++            });
++        let hit = custom.or_else(|| {
++            (context != Context::World).then_some(())?;
++            [Input::Key(KeyCode::Escape), Input::Keyboard]
++                .into_iter()
++                .enumerate()
++                .find_map(|(i, input)| {
++                    let rect = self.touchpad_menu_rect(context, i, aspect);
++                    layout::contains(rect, point).then_some((
++                        usize::MAX - i,
++                        rect,
++                        Binding::Single(input),
++                        Trigger::Tap,
++                        false,
++                    ))
++                })
++        });
++        if let Some((index, rect, binding, trigger, swipe)) = hit {
++            return self.touchpad_contacts.begin(
++                id,
++                Contact {
++                    index,
++                    binding,
++                    trigger,
++                    rect,
++                    swipe,
++                    previous: point,
++                    inside: true,
++                    next_repeat: now + REPEAT_DELAY,
++                },
++            );
++        }
++        Delivery::default()
++    }
++
++    pub fn draw_touchpad(
++        &self,
++        batch: &mut HudBatch,
++        atlas: &HudAtlas,
++        context: Context,
++        aspect: f32,
++    ) {
++        let Some(profile) = &self.touchpad else {
++            return;
++        };
++        let bounds = |[x, y, w, h]: [f32; 4]| {
++            [
++                x * batch.width,
++                y * batch.height,
++                w * batch.width,
++                h * batch.height,
++            ]
++        };
++        let button_bounds: Vec<_> = profile
++            .layout(context)
++            .custom
++            .iter()
++            .map(|button| bounds(button.geometry.placement(aspect, false).rect(aspect)))
++            .collect();
++        let pressed = |index| {
++            self.touchpad_contacts.context == Some(context)
++                && self
++                    .touchpad_contacts
++                    .fingers
++                    .values()
++                    .flatten()
++                    .any(|contact| contact.index == index)
++        };
++        if context != Context::World {
++            let escape = bounds(self.touchpad_menu_rect(context, 0, aspect));
++            let keyboard = bounds(self.touchpad_menu_rect(context, 1, aspect));
++            super::bedrock::panel(batch, atlas, escape, pressed(usize::MAX), 1.0);
++            button_label(batch, atlas, escape, "ESC");
++            super::bedrock::button(
++                batch,
++                atlas,
++                "bedrock/starling_open_source/command",
++                keyboard,
++                pressed(usize::MAX - 1),
++                1.0,
++            );
++        }
++        for (index, (button, bounds)) in profile
++            .layout(context)
++            .custom
++            .iter()
++            .zip(button_bounds)
++            .enumerate()
++        {
++            let color = if pressed(index) {
++                rgba(210, 210, 210, 255)
++            } else {
++                u32::MAX
++            };
++            let uploaded = button
++                .background
++                .as_ref()
++                .and_then(|file| atlas.sprites.get(&format!("{UPLOAD_PREFIX}{file}")));
++            let [x, y, w, h] = bounds;
++            if let Some(&sprite) = uploaded {
++                batch.rect_uv(x, y, w, h, sprite, color);
++            } else if let Some(&sprite) = atlas.sprites.get(DEFAULT_ART) {
++                nine_slice(batch, sprite, bounds, color);
++            } else {
++                super::bedrock::panel(batch, atlas, bounds, pressed(index), 1.0);
++            }
++            button_label(batch, atlas, bounds, &button.label);
++        }
++    }
++}
++
++fn button_label(batch: &mut HudBatch, atlas: &HudAtlas, [x, y, w, h]: [f32; 4], label: &str) {
++    if label.is_empty() {
++        return;
++    }
++    let width = HudBatch::text_width(atlas, label);
++    let start = batch.vertices.len();
++    batch.text(
++        atlas,
++        label,
++        x + (w - width) / 2.0,
++        y + (h - 8.0) / 2.0,
++        u32::MAX,
++        true,
++    );
++    let scale = ((w - 4.0).max(1.0) / width.max(1.0))
++        .min((h - 4.0).max(1.0) / 8.0)
++        .min(1.0);
++    batch.scale_since(start, x + w / 2.0, y + h / 2.0, scale, scale);
++}
++
++fn nine_slice(batch: &mut HudBatch, sprite: Rect, [x, y, w, h]: [f32; 4], color: u32) {
++    let cap = 3.0_f32.min(w / 2.0).min(h / 2.0);
++    let dx = [x, x + cap, x + w - cap, x + w];
++    let dy = [y, y + cap, y + h - cap, y + h];
++    let cuts = [0.0, 3.0 / 18.0, 15.0 / 18.0, 1.0];
++    let u = cuts.map(|p| sprite.u0 + p * (sprite.u1 - sprite.u0));
++    let v = cuts.map(|p| sprite.v0 + p * (sprite.v1 - sprite.v0));
++    for col in 0..3 {
++        for row in 0..3 {
++            batch.rect_uv(
++                dx[col],
++                dy[row],
++                dx[col + 1] - dx[col],
++                dy[row + 1] - dy[row],
++                Rect {
++                    u0: u[col],
++                    u1: u[col + 1],
++                    v0: v[row],
++                    v1: v[row + 1],
++                    ..sprite
++                },
++                color,
++            );
++        }
++    }
++}
++
++pub(crate) fn atlas_images() -> Vec<(String, u32, u32, Vec<u8>)> {
++    if std::env::var(CONTROLLER_ENV).as_deref() != Ok("touchpad") {
++        return Vec::new();
++    }
++    let mut images = Vec::new();
++    match crate::hud::decode_bytes(include_bytes!("assets/custom_button.png")) {
++        Ok((18, 18, bytes)) => images.push((DEFAULT_ART.to_owned(), 18, 18, bytes)),
++        _ => log::warn!("The factory touchpad background must be an 18x18 PNG"),
++    }
++    let Some(home) = std::env::var_os("HORIZON_HOME").map(std::path::PathBuf::from) else {
++        return images;
++    };
++    let profile = Profile::load(&home);
++    let dir = home.join("touchpad-backgrounds");
++    let mut seen = HashSet::new();
++    let mut budget = PNG_TEXEL_BUDGET;
++    for button in profile.layouts.iter().flat_map(|layout| &layout.custom) {
++        if let Some(file) = button.background.as_ref().filter(|file| seen.insert(*file))
++            && let Some((w, h, rgba)) = uploaded_png(&dir.join(file), budget)
++        {
++            budget -= w * h;
++            images.push((format!("{UPLOAD_PREFIX}{file}"), w, h, rgba));
++        }
++    }
++    images
++}
++
++pub(crate) fn uploaded_sprite(name: &str) -> bool {
++    name.starts_with(UPLOAD_PREFIX)
++}
++
++fn uploaded_png(path: &Path, budget: u32) -> Option<(u32, u32, Vec<u8>)> {
++    // Bound compressed input and validate dimensions before RGBA allocation.
++    let mut bytes = Vec::new();
++    std::fs::File::open(path)
++        .ok()?
++        .take(20 * 1024 * 1024)
++        .read_to_end(&mut bytes)
++        .ok()?;
++    let mut decoder = png::Decoder::new(std::io::Cursor::new(&bytes));
++    let header = decoder.read_header_info().ok()?;
++    let (w, h) = (header.width, header.height);
++    if w == 0 || h == 0 || w > MAX_PNG_SIDE || h > MAX_PNG_SIDE || w * h > budget {
++        return None;
++    }
++    crate::hud::decode_bytes(&bytes).ok()
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    const MOVE_ID: &str = "custom-98c5dd43-cbd0-46c8-b927-d963b8b7eb13";
++
++    #[test]
++    fn controllers_keep_their_files_and_movement_independent() {
++        let home = tempfile::tempdir().unwrap();
++        std::fs::write(
++            home.path().join("keymap.json"),
++            br#"{
++            "experimentalPixelTouch": true, "touchMode": "dpad",
++            "layout": {"move": {"x": 0.28, "y": 0.8, "size": 0.32}}
++        }"#,
++        )
++        .unwrap();
++        std::fs::write(
++            home.path().join("touchpad.json"),
++            br#"{
++            "version": 1, "movement": "dpad", "interaction": "touch",
++            "layouts": {"world": [{"id":"move","x":0.25,"y":0.5,"width":0.36,"height":0.2}]}
++        }"#,
++        )
++        .unwrap();
++        let mut touchpad = TouchControls::load_ios_controller(Some(home.path()), Some("touchpad"));
++        touchpad.viewport(844, 390);
++        assert!(touchpad.has_touchpad());
++        let pad = touchpad.placement(Control::Move);
++        let center = touchpad.placement(Control::Sneak);
++        assert_eq!(pad.center, [0.25, 0.5]);
++        assert_eq!(pad.width, pad.size);
++        assert_eq!(center.center, pad.center);
++        assert_eq!(center.size, pad.size / 3.0);
++        assert!(!touchpad.visible(Control::Attack));
++        assert!(!touchpad.visible(Control::Use));
++        assert!(!touchpad.visible(Control::Sprint));
++
++        let keypad = TouchControls::load_ios_controller(Some(home.path()), Some("keypad"));
++        assert!(!keypad.has_touchpad());
++        assert!(!keypad.settings.experimental_pixel_touch);
++        assert_eq!(keypad.settings.placement(Control::Move).center, [0.28, 0.8]);
++    }
++
++    fn with_buttons(trigger: &str, swipe: bool, scene: &str) -> TouchControls {
++        let file = format!(
++            r#"{{
++            "version": 1, "layouts": {{"{scene}": [{{
++                "id":"{MOVE_ID}","x":0.5,"y":0.5,"width":0.2,"height":0.1,
++                "key":"MouseRight","label":"Use","trigger":"{trigger}","swipe":{swipe}
++            }}]}}
++        }}"#
++        );
++        TouchControls {
++            touchpad: Profile::parse(file.as_bytes()),
++            ..TouchControls::default()
++        }
++    }
++
++    #[test]
++    fn hold_swipe_and_scene_change_release_exactly_once() {
++        let mut controls = with_buttons("hold", true, "world");
++        controls.reset_touchpad(Some(Context::World));
++        let now = Instant::now();
++        let click = Input::Mouse(MouseButton::Right);
++        let first = controls.touchpad_contact(1, TouchPhase::Started, [0.5, 0.5], now);
++        assert_eq!(first.edges, [Edge::Press(click)]);
++        let second = controls.touchpad_contact(2, TouchPhase::Started, [0.5, 0.5], now);
++        assert!(second.consumed && second.edges.is_empty());
++        let moved = controls.touchpad_contact(1, TouchPhase::Moved, [0.625, 0.5], now);
++        assert_eq!(moved.swipe, [0.125, 0.0]);
++        assert_eq!(controls.reset_touchpad(Some(Context::Inventory)), [Edge::Release(click)]);
++        for id in [1, 2] {
++            let lifted = controls.touchpad_contact(id, TouchPhase::Ended, [0.5, 0.5], now);
++            assert!(lifted.consumed && lifted.edges.is_empty());
++        }
++    }
++
++    #[test]
++    fn tap_and_repeat_respect_scene_and_cancellation() {
++        let now = Instant::now();
++        let mouse = Input::Mouse(MouseButton::Right);
++        let at = [0.5, 0.5];
++        let mut tap = with_buttons("tap", false, "inventory");
++        tap.reset_touchpad(Some(Context::World));
++        assert!(
++            !tap.touchpad_contact(1, TouchPhase::Started, at, now)
++                .consumed
++        );
++        tap.reset_touchpad(Some(Context::Inventory));
++        assert!(
++            tap.touchpad_contact(1, TouchPhase::Started, at, now)
++                .consumed
++        );
++        assert!(
++            tap.touchpad_contact(1, TouchPhase::Cancelled, at, now)
++                .edges
++                .is_empty()
++        );
++        assert!(
++            tap.touchpad_contact(2, TouchPhase::Started, at, now)
++                .edges
++                .is_empty()
++        );
++        assert_eq!(
++            tap.touchpad_contact(2, TouchPhase::Ended, at, now).edges,
++            [Edge::Click(mouse)]
++        );
++
++        let mut repeat = with_buttons("repeat", false, "pause");
++        repeat.reset_touchpad(Some(Context::Pause));
++        assert_eq!(
++            repeat
++                .touchpad_contact(3, TouchPhase::Started, at, now)
++                .edges,
++            [Edge::Click(mouse)]
++        );
++        assert!(
++            repeat
++                .touchpad_repeats(now + Duration::from_millis(300))
++                .is_empty()
++        );
++        assert_eq!(
++            repeat.touchpad_repeats(now + Duration::from_millis(350)),
++            [vec![Edge::Click(mouse)]]
++        );
++        assert_eq!(
++            repeat.touchpad_repeats(now + Duration::from_millis(450)),
++            [vec![Edge::Click(mouse)]]
++        );
++        repeat.touchpad_contact(3, TouchPhase::Ended, at, now);
++        assert!(
++            repeat
++                .touchpad_repeats(now + Duration::from_secs(1))
++                .is_empty()
++        );
++    }
++}
+diff --git a/crates/horizon-client/src/game.rs b/crates/horizon-client/src/game.rs
+index 6f999cb..eb75f47 100644
+--- a/crates/horizon-client/src/game.rs
++++ b/crates/horizon-client/src/game.rs
+@@ -1124,6 +1124,10 @@ struct Game<'a> {
+     focus_lost: Option<Instant>,
+     /// The keyboard's modifier state (`KeyEvent.modifiers`).
+     modifiers: winit::keyboard::ModifiersState,
++    touchpad_modifier_keys: HashSet<KeyCode>,
++    touchpad_modifiers: winit::keyboard::ModifiersState,
++    touchpad_debug_modifier: Option<KeyCode>,
++    touchpad_screen: Option<Screen>,
+     /// The window's fullscreen request and reported state.
+     fullscreen: horizon_client::window::FullscreenState,
+     /// The monitor whose video modes `settings.video_modes` holds.
+@@ -4849,7 +4853,7 @@ impl Game<'_> {
+             .draw(self.settings.horizon.overlay, &mut batch, &self.gui.atlas);
+         self.draw_pad_over_hud(&mut batch);
+         self.touch.viewport(batch.width as u32, batch.height as u32);
+-        if !self.hardware_input_attached() {
++        if self.keyboard_button_rect(batch.width, batch.height).is_some() {
+             self.touch.draw_keyboard_overlay(&mut batch, &self.gui.atlas);
+         }
+         batch
+@@ -5344,6 +5348,13 @@ impl Game<'_> {
+             self.touch.viewport(batch.width as u32, batch.height as u32);
+             if !self.hardware_input_attached() {
+                 self.touch.draw(&mut batch, &self.gui.atlas);
++                if !self.ui.hide_gui && !self.gui_takes_touch() && !self.touch.auxiliary_only {
++                    self.touch.draw_touchpad(
++                        &mut batch, &self.gui.atlas,
++                        horizon_client_render::touch::touchpad::Context::World,
++                        size[0].max(1) as f32 / size[1].max(1) as f32,
++                    );
++                }
+             }
+         }
+         self.draw_pixel_inventory_touch(&mut batch);
+@@ -5352,7 +5363,14 @@ impl Game<'_> {
+         // leaves an inventory or pause screen.
+         if self.screen != Screen::Playing {
+             let menu_inventory = matches!(self.screen, Screen::Inventory | Screen::Creative);
+-            if !self.hardware_input_attached() {
++            if let Some(context) = self.touchpad_menu_context()
++                && !self.hardware_input_attached()
++            {
++                self.touch.draw_touchpad(
++                    &mut batch, &self.gui.atlas, context,
++                    size[0].max(1) as f32 / size[1].max(1) as f32,
++                );
++            } else if !self.hardware_input_attached() {
+                 self.touch.draw_menu_escape(&mut batch, &self.gui.atlas, menu_inventory);
+                 let menu_screen = match self.screen {
+                     Screen::Inventory | Screen::Creative => Some(0),
+@@ -9065,6 +9083,7 @@ impl Game<'_> {
+             self.pad_radial_cancel();
+         }
+         if let WindowEvent::Focused(false) = &event {
++            self.reset_touchpad_context(event_loop, None);
+             self.modifiers = winit::keyboard::ModifiersState::empty();
+             self.physical_keys.clear();
+             self.physical_buttons.clear();
+@@ -9420,7 +9439,7 @@ impl Game<'_> {
+                 && !self.pad_synthetic_input()
+                 && let Some(screen) = self.screen_view_now()
+             {
+-                let (button, modifiers) = (glfw_button(*button), glfw_modifiers(self.modifiers));
++                let (button, modifiers) = (glfw_button(*button), glfw_modifiers(self.input_modifiers()));
+                 let mut canceled = false;
+                 if *state == ElementState::Pressed {
+                     self.native_screen_mouse_button_pressed_pre(
+@@ -9604,7 +9623,7 @@ impl Game<'_> {
+                         self.native_screen_mouse_scrolled_pre(
+                             &screen,
+                             [scaled(raw_x), scaled(raw_y)],
+-                            glfw_modifiers(self.modifiers),
++                            glfw_modifiers(self.input_modifiers()),
+                             &mut canceled,
+                         );
+                         if canceled {
+@@ -10799,6 +10818,10 @@ impl<'a> Game<'a> {
+             ime_area: None,
+             focus_lost: None,
+             modifiers: winit::keyboard::ModifiersState::empty(),
++            touchpad_modifier_keys: HashSet::new(),
++            touchpad_modifiers: winit::keyboard::ModifiersState::empty(),
++            touchpad_debug_modifier: None,
++            touchpad_screen: None,
+             fullscreen: horizon_client::window::FullscreenState::new(false),
+             video_modes: Default::default(),
+             mouse: MouseLook::default(),
+@@ -10837,13 +10860,13 @@ impl<'a> Game<'a> {
+             last_input: now,
+             pad: Default::default(),
+             touch: {
+-                let mut touch = horizon_client_render::touch::TouchControls::default();
+-                if let Ok(home) = std::env::var("HORIZON_HOME") {
+-                    touch
+-                        .settings
+-                        .apply_launcher_keymap(&std::path::Path::new(&home).join("keymap.json"));
+-                }
+-                touch
++                use horizon_client_render::touch::touchpad::CONTROLLER_ENV;
++                let home = std::env::var_os("HORIZON_HOME").map(std::path::PathBuf::from);
++                let selection = std::env::var(CONTROLLER_ENV).ok();
++                horizon_client_render::touch::TouchControls::load_ios_controller(
++                    home.as_deref(),
++                    selection.as_deref(),
++                )
+             },
+             touch_attack_down: false,
+             pixel_touch: Default::default(),
+diff --git a/crates/horizon-client/src/game/interface/clipboard.rs b/crates/horizon-client/src/game/interface/clipboard.rs
+index f7bafc6..a985c59 100644
+--- a/crates/horizon-client/src/game/interface/clipboard.rs
++++ b/crates/horizon-client/src/game/interface/clipboard.rs
+@@ -38,7 +38,7 @@ impl Game<'_> {
+         if event.state != ElementState::Pressed {
+             return None;
+         }
+-        let m = self.modifiers;
++        let m = self.input_modifiers();
+         let held = |keys: [KeyCode; 2]| keys.iter().any(|k| self.physical_keys.contains(k));
+         clipboard::edit_shortcut(
+             clipboard::shortcut_letter(&event.logical_key, event.physical_key),
+@@ -55,9 +55,9 @@ impl Game<'_> {
+     pub(super) fn has_control_down_with_quirk(&self) -> bool {
+         let held = |keys: [KeyCode; 2]| keys.iter().any(|k| self.physical_keys.contains(k));
+         if cfg!(target_os = "macos") {
+-            self.modifiers.super_key() || held([KeyCode::SuperLeft, KeyCode::SuperRight])
++            self.input_modifiers().super_key() || held([KeyCode::SuperLeft, KeyCode::SuperRight])
+         } else {
+-            self.modifiers.control_key() || held([KeyCode::ControlLeft, KeyCode::ControlRight])
++            self.input_modifiers().control_key() || held([KeyCode::ControlLeft, KeyCode::ControlRight])
+         }
+     }
+     /// Whether the held keys let a key's text through to the focused field
+diff --git a/crates/horizon-client/src/game/interface/debug_keys.rs b/crates/horizon-client/src/game/interface/debug_keys.rs
+index b120002..a285046 100644
+--- a/crates/horizon-client/src/game/interface/debug_keys.rs
++++ b/crates/horizon-client/src/game/interface/debug_keys.rs
+@@ -161,7 +161,8 @@ impl Game<'_> {
+         let crash_down = keybinds::key_code(self.settings.keys.get("key.debug.crash"))
+             .is_some_and(|k| self.physical_keys.contains(&k));
+         let shift = self.physical_keys.contains(&KeyCode::ShiftLeft)
+-            || self.physical_keys.contains(&KeyCode::ShiftRight);
++            || self.physical_keys.contains(&KeyCode::ShiftRight)
++            || self.touchpad_modifiers.shift_key();
+         let now = self.debug_millis();
+         let binds = self.settings.keys.clone();
+         let mut keys = std::mem::take(&mut self.debug_keys);
+diff --git a/crates/horizon-client/src/game/interface/dialogs.rs b/crates/horizon-client/src/game/interface/dialogs.rs
+index 99136a3..a3fc8c5 100644
+--- a/crates/horizon-client/src/game/interface/dialogs.rs
++++ b/crates/horizon-client/src/game/interface/dialogs.rs
+@@ -843,7 +843,7 @@ impl Game<'_> {
+             self.dialogs.warning = true;
+             return Ok(());
+         }
+-        let shift = self.modifiers.shift_key();
++        let shift = self.input_modifiers().shift_key();
+         let Some(open) = self.dialogs.open.as_mut() else {
+             return Ok(());
+         };
+@@ -1035,7 +1035,7 @@ impl Game<'_> {
+ 
+     /// The pointer moved with a slider held (`AbstractSliderButton.onDrag`).
+     pub(super) fn dialog_drag(&mut self) {
+-        let (cursor, shift) = (self.cursor, self.modifiers.shift_key());
++        let (cursor, shift) = (self.cursor, self.input_modifiers().shift_key());
+         if let Some(open) = self.dialogs.open.as_mut()
+             && let Some(Some(Field::Multi(edit))) =
+                 open.selecting.and_then(|i| open.fields.get_mut(i))
+@@ -1103,8 +1103,8 @@ impl Game<'_> {
+             }
+             return Ok(());
+         }
+-        let ctrl = self.modifiers.control_key() || self.modifiers.super_key();
+-        let shift = self.modifiers.shift_key();
++        let ctrl = self.input_modifiers().control_key() || self.input_modifiers().super_key();
++        let shift = self.input_modifiers().shift_key();
+         let Some(open) = self.dialogs.open.as_mut() else {
+             return Ok(());
+         };
+diff --git a/crates/horizon-client/src/game/interface/inventory_input.rs b/crates/horizon-client/src/game/interface/inventory_input.rs
+index 5a04853..cbaaf5c 100644
+--- a/crates/horizon-client/src/game/interface/inventory_input.rs
++++ b/crates/horizon-client/src/game/interface/inventory_input.rs
+@@ -70,7 +70,7 @@ impl Game<'_> {
+         let done = if let Some(button) = hotbar_swap(hotbar, self.carried.is_none()) {
+             self.click_open_inventory(Some(slot), button, Input::Swap)
+         } else if key == KeyCode::KeyQ {
+-            let all = drop_whole_stack(self.modifiers);
++            let all = drop_whole_stack(self.input_modifiers());
+             self.click_open_inventory(Some(slot), i32::from(all), Input::Throw)
+         } else {
+             false
+@@ -325,11 +325,11 @@ impl Game<'_> {
+     /// and a sneak the key no longer held: #4166's in-game report), so a
+     /// cached key set is not vanilla's answer.
+     pub(super) fn has_shift_down(&self) -> bool {
+-        self.modifiers.shift_key()
++        self.input_modifiers().shift_key()
+     }
+     /// The same live word for Control (`InputWithModifiers.hasControlDown`).
+     pub(super) fn has_control_down(&self) -> bool {
+-        self.modifiers.control_key()
++        self.input_modifiers().control_key()
+     }
+ 
+     /// Real events word the modifiers by their own `ModifiersChanged`; a
+diff --git a/crates/horizon-client/src/game/interface/options.rs b/crates/horizon-client/src/game/interface/options.rs
+index f8d6ce9..05848b4 100644
+--- a/crates/horizon-client/src/game/interface/options.rs
++++ b/crates/horizon-client/src/game/interface/options.rs
+@@ -278,7 +278,7 @@ impl Game<'_> {
+             [r.config.width as i32, r.config.height as i32]
+         });
+         let mut ui = std::mem::take(&mut self.ui.options);
+-        ui.shift = self.modifiers.shift_key();
++        ui.shift = self.input_modifiers().shift_key();
+         let events = ui.click(
+             &mut self.settings,
+             &self.gui.atlas,
+diff --git a/crates/horizon-client/src/game/interface/play_input.rs b/crates/horizon-client/src/game/interface/play_input.rs
+index 9f0fa37..af70159 100644
+--- a/crates/horizon-client/src/game/interface/play_input.rs
++++ b/crates/horizon-client/src/game/interface/play_input.rs
+@@ -58,21 +58,31 @@ impl Game<'_> {
+             self.keys.remove(&key);
+         }
+     }
++    /// The touchpad owns its modifier keys independently of the window.
++    pub(super) fn input_modifiers(&self) -> winit::keyboard::ModifiersState {
++        self.modifiers | self.touchpad_modifiers
++    }
++
++    fn touchpad_holds_toggle(&self, mapping: &str) -> bool {
++        horizon_client::keybinds::key_code(self.settings.keys.get(mapping))
++            .is_some_and(|key| self.touchpad_modifier_keys.contains(&key))
++    }
++
+     pub(super) fn update_modifiers(&mut self, state: winit::keyboard::ModifiersState) {
+         self.modifiers = state;
+         if let Some(title) = &mut self.title {
+             title.set_alt_down(state.alt_key());
+         }
++        let held_elsewhere = ["key.sneak", "key.sprint"].map(|mapping| {
++            self.pad.holds_action(mapping) || self.touchpad_holds_toggle(mapping)
++        });
+         horizon_client_input::modifiers::reconcile(
+-            self.modifiers,
++            state,
+             &mut self.physical_keys,
+             &self.settings.keys,
+             &mut self.toggles,
+             [self.settings.toggle_crouch, self.settings.toggle_sprint],
+-            [
+-                self.pad.holds_action("key.sneak"),
+-                self.pad.holds_action("key.sprint"),
+-            ],
++            held_elsewhere,
+         );
+         self.sync_toggle(SNEAK);
+         self.sync_toggle(SPRINT);
+@@ -136,7 +146,7 @@ impl Game<'_> {
+                     &[KeyCode::ShiftLeft, KeyCode::ControlLeft][slot],
+                     Source::Mod,
+                 );
+-            if !held && !pad {
++            if !held && !pad && !self.touchpad_holds_toggle(mapping) {
+                 self.toggles.0[slot].set_down(false, needs_toggle);
+                 self.sync_toggle(slot);
+             }
+@@ -144,13 +154,23 @@ impl Game<'_> {
+     }
+     /// Whether the other device still holds the sneak or sprint mapping `source` released.
+     pub(super) fn toggle_held_elsewhere(&self, slot: usize, key: KeyCode, source: Source) -> bool {
++        use horizon_client_render::touch::touchpad::Input;
++        if source != Source::Touchpad
++            && (self.touch.touchpad_input_held(Input::Key(key))
++                || self.touchpad_holds_toggle(["key.sneak", "key.sprint"][slot]))
++        {
++            return true;
++        }
+         match source {
+             // A pad's toggle-sneak isn't holding it: it has no release that would end it.
+             Source::Keyboard => {
+                 !(slot == SNEAK && self.settings.controller.toggle_sneak)
+                     && self.pad.holds_action(["key.sneak", "key.sprint"][slot])
+             }
+-            Source::Pad => self.physical_keys.iter().any(|physical| {
++            Source::Touchpad
++                if !(slot == SNEAK && self.settings.controller.toggle_sneak)
++                    && self.pad.holds_action(["key.sneak", "key.sprint"][slot]) => true,
++            Source::Pad | Source::Touchpad => self.physical_keys.iter().any(|physical| {
+                 self.settings
+                     .keys
+                     .translate_all(*physical)
+@@ -165,11 +185,21 @@ impl Game<'_> {
+         key: KeyCode,
+         pressed: bool,
+         repeat: bool,
++    ) -> Result<()> {
++        self.mapped_key_from_source(key, pressed, repeat, Source::Keyboard)
++    }
++
++    pub(super) fn mapped_key_from_source(
++        &mut self,
++        key: KeyCode,
++        pressed: bool,
++        repeat: bool,
++        source: Source,
+     ) -> Result<()> {
+         for mapped in self.settings.keys.translate_all(key) {
+             match mapped {
+                 Ok(k) => {
+-                    self.mapped_key(k, pressed, repeat, key, Source::Keyboard)?;
++                    self.mapped_key(k, pressed, repeat, key, source)?;
+                 }
+                 Err(button) => {
+                     let action = match (pressed, repeat) {
+@@ -177,7 +207,9 @@ impl Game<'_> {
+                         (_, false) => KeyAction::Press,
+                         (_, true) => KeyAction::Repeat,
+                     };
+-                    if let Some(pressed) = keyboard_button(
++                    if !pressed && source == Source::Touchpad {
++                        self.mouse_mapping(button, false, source)?;
++                    } else if let Some(pressed) = keyboard_button(
+                         gameplay_has_keyboard(
+                             self.screen,
+                             self.title.is_some(),
+@@ -187,7 +219,7 @@ impl Game<'_> {
+                     ) {
+                         if self.shared_default_acts(button, horizon_client::keybinds::key_name(key))
+                         {
+-                            self.mouse_mapping(button, pressed, Source::Keyboard)?;
++                            self.mouse_mapping(button, pressed, source)?;
+                         }
+                     } else if container_key_clones(button, action) {
+                         self.inventory_pick_key();
+@@ -322,7 +354,7 @@ impl Game<'_> {
+                 self.physical_buttons.contains(&MouseButton::Right),
+             ],
+             [self.cursor.0, self.cursor.1],
+-            glfw_modifiers(self.modifiers),
++            glfw_modifiers(self.input_modifiers()),
+             &mut canceled,
+         );
+         canceled
+@@ -381,9 +413,15 @@ impl Game<'_> {
+             MouseButton::Right => "key.use",
+             _ => return false,
+         };
++        use horizon_client_render::touch::touchpad::Input;
++        if source != Source::Touchpad && self.touch.touchpad_input_held(Input::Mouse(button)) {
++            return true;
++        }
+         match source {
+             Source::Keyboard | Source::Agent | Source::Mod => self.input_holds(mapping),
+-            Source::Pad => {
++            Source::Touchpad if self.input_holds(mapping)
++                || button == MouseButton::Left && self.touch_attack_down => true,
++            Source::Pad | Source::Touchpad => {
+                 let keys = &self.settings.keys;
+                 self.physical_buttons
+                     .iter()
+diff --git a/crates/horizon-client/src/game/interface/play_keys.rs b/crates/horizon-client/src/game/interface/play_keys.rs
+index a2fc208..d0faf4d 100644
+--- a/crates/horizon-client/src/game/interface/play_keys.rs
++++ b/crates/horizon-client/src/game/interface/play_keys.rs
+@@ -253,7 +253,7 @@ impl Game<'_> {
+             KeyCode::KeyQ if self.screen == Screen::Playing => {
+                 // handleKeybinds: the number keys select before key.drop.
+                 self.select_queued_hotbar();
+-                let all = drop_whole_stack(self.modifiers) || self.input_takes_stack_drop();
++                let all = drop_whole_stack(self.input_modifiers()) || self.input_takes_stack_drop();
+                 self.drop_held(all);
+             }
+             KeyCode::Digit1
+diff --git a/crates/horizon-client/src/game/interface/pointer_capture.rs b/crates/horizon-client/src/game/interface/pointer_capture.rs
+index cd205e5..d712946 100644
+--- a/crates/horizon-client/src/game/interface/pointer_capture.rs
++++ b/crates/horizon-client/src/game/interface/pointer_capture.rs
+@@ -1,6 +1,7 @@
+ //! The mouse in play: the look it turns, the pointer grab (`MouseHandler.grabMouse` /
+ //! `releaseMouse`), the cursor icon, and pausing a world whose window loses focus.
+ use super::*;
++use horizon_client_render::touch::touchpad::{Context as TouchpadContext, Edge as TouchpadEdge, Input as TouchpadInput};
+ 
+ fn studio_suppresses_focus_pause(replay_active: bool, freecam_active: bool) -> bool {
+     replay_active || freecam_active
+@@ -31,7 +32,9 @@ impl Game<'_> {
+     /// The persistent on-screen keyboard button, in the frame's GUI pixels.
+     /// Its saved `keyboard` placement comes from the launcher's touch editor.
+     pub(crate) fn keyboard_button_rect(&self, width: f32, height: f32) -> Option<[f32; 4]> {
+-        if self.hardware_input_attached() {
++        if self.hardware_input_attached() || self.touchpad_menu_context().is_some()
++            || self.touch.has_touchpad() && self.ui.hide_gui && !self.gui_takes_touch()
++        {
+             return None;
+         }
+         Some(self.touch.keyboard_rect(width, height))
+@@ -87,7 +90,7 @@ impl Game<'_> {
+     }
+     /// One finger on the on-screen controls: the joystick and buttons feed the
+     /// virtual pad; a drag on the world turns the camera.
+-    pub(super) fn touch_event(&mut self, touch: &winit::event::Touch) {
++    pub(super) fn touch_event(&mut self, event_loop: &dyn EventLoopCtl, touch: &winit::event::Touch) {
+         // The renderer, the HUD and the touch controls all use the surface
+         // size. winit's `inner_size` is the safe area and is smaller than the
+         // surface on a notched device, so it must not be used here.
+@@ -121,11 +124,12 @@ impl Game<'_> {
+         let mut canceled = false;
+         self.native_touch_input(touch.id as u64, phase, point, [width, height], &mut canceled);
+         if canceled {
++            self.cancel_touchpad_contact(event_loop, touch.id as u64);
+             self.cancel_pixel_hotbar(touch.id as u64);
+             self.touch.ignore(touch.id as u64);
+             return;
+         }
+-        if self.hardware_input_attached() {
++        if self.route_touchpad_event(event_loop, touch) || self.hardware_input_attached() {
+             return;
+         }
+         if self.pixel_hotbar_touch(touch, point, [width, height]) {
+@@ -733,3 +737,234 @@ mod tests {
+ #[cfg(test)]
+ #[path = "tests/scoping_look_tests.rs"]
+ mod scoping_look_tests;
++
++impl Game<'_> {
++    pub(super) fn touchpad_menu_context(&self) -> Option<TouchpadContext> {
++        if !self.touch.has_touchpad()
++            || self.title.is_some()
++            || self.screen_over_playing()
++            || self.remote_loading()
++        {
++            return None;
++        }
++        match self.screen {
++            Screen::Inventory | Screen::Creative => Some(TouchpadContext::Inventory),
++            Screen::Paused => Some(TouchpadContext::Pause),
++            _ => None,
++        }
++    }
++
++    fn active_touchpad_context(&self) -> Option<TouchpadContext> {
++        if !self.touch.has_touchpad() || !self.focused || self.hardware_input_attached() {
++            return None;
++        }
++        if self.gui_takes_touch() {
++            self.touchpad_menu_context()
++        } else {
++            (!self.ui.hide_gui && !self.touch.auxiliary_only).then_some(TouchpadContext::World)
++        }
++    }
++
++    pub(super) fn reset_touchpad_context(
++        &mut self,
++        event_loop: &dyn EventLoopCtl,
++        next: Option<TouchpadContext>,
++    ) {
++        if !self.touch.has_touchpad() {
++            return;
++        }
++        let previous = self.touch.touchpad_context();
++        let released = self.touch.reset_touchpad(next);
++        if let Some(previous) = previous {
++            self.apply_touchpad_edges(event_loop, previous, released, true);
++        }
++        self.touchpad_screen = next.map(|_| self.screen);
++    }
++
++    fn sync_touchpad_context(&mut self, event_loop: &dyn EventLoopCtl) -> Option<TouchpadContext> {
++        if !self.touch.has_touchpad() {
++            return None;
++        }
++        let next = self.active_touchpad_context();
++        if self.touch.touchpad_context() != next || self.touchpad_screen != next.map(|_| self.screen)
++        {
++            self.reset_touchpad_context(event_loop, next);
++        }
++        next
++    }
++
++    pub(super) fn tick_touchpad(&mut self, event_loop: &dyn EventLoopCtl) {
++        if let Some(context) = self.sync_touchpad_context(event_loop) {
++            for edges in self.touch.touchpad_repeats(Instant::now()) {
++                self.apply_touchpad_edges(event_loop, context, edges, false);
++                let screen = self.touchpad_screen;
++                if self.sync_touchpad_context(event_loop) != Some(context)
++                    || self.touchpad_screen != screen
++                {
++                    break;
++                }
++            }
++        }
++    }
++
++    fn cancel_touchpad_contact(&mut self, event_loop: &dyn EventLoopCtl, id: u64) {
++        if let Some(context) = self.sync_touchpad_context(event_loop) {
++            let canceled = self.touch.touchpad_contact(
++                id,
++                winit::event::TouchPhase::Cancelled,
++                [0.0; 2],
++                Instant::now(),
++            );
++            self.apply_touchpad_edges(event_loop, context, canceled.edges, true);
++        }
++    }
++
++    pub(super) fn route_touchpad_event(
++        &mut self,
++        event_loop: &dyn EventLoopCtl,
++        touch: &winit::event::Touch,
++    ) -> bool {
++        if !self.touch.has_touchpad() {
++            return false;
++        }
++        if touch.phase == winit::event::TouchPhase::Started {
++            self.cancel_touchpad_contact(event_loop, touch.id as u64);
++        }
++        let context = self.sync_touchpad_context(event_loop);
++        let Some((width, height)) = self
++            .renderer
++            .as_ref()
++            .map(|renderer| (renderer.config.width.max(1), renderer.config.height.max(1)))
++        else {
++            return false;
++        };
++        self.touch.viewport(width, height);
++        let point = [
++            (touch.location.x as f32 / width as f32).clamp(0.0, 1.0),
++            (touch.location.y as f32 / height as f32).clamp(0.0, 1.0),
++        ];
++        let delivery =
++            self.touch
++                .touchpad_contact(touch.id as u64, touch.phase, point, Instant::now());
++        if let Some(context) = context {
++            self.apply_touchpad_edges(
++                event_loop,
++                context,
++                delivery.edges,
++                touch.phase == winit::event::TouchPhase::Cancelled,
++            );
++            if context == TouchpadContext::World && delivery.swipe != [0.0; 2] {
++                let degrees = horizon_client_render::touch::camera_delta(
++                    delivery.swipe,
++                    width,
++                    height,
++                    &self.touch.settings,
++                );
++                self.look_turn(f64::from(degrees[0]) / 0.15, f64::from(degrees[1]) / 0.15);
++            }
++            self.sync_touchpad_context(event_loop);
++        }
++        delivery.consumed
++    }
++
++    fn apply_touchpad_edges(
++        &mut self,
++        event_loop: &dyn EventLoopCtl,
++        context: TouchpadContext,
++        edges: Vec<TouchpadEdge>,
++        canceled: bool,
++    ) {
++        for edge in edges {
++            match edge {
++                TouchpadEdge::ComboPress(TouchpadInput::Key(key))
++                    if context == TouchpadContext::World && self.touchpad_debug_key(key) => {}
++                TouchpadEdge::Press(input) | TouchpadEdge::ComboPress(input) => {
++                    self.set_touchpad_input(event_loop, context, input, true)
++                }
++                TouchpadEdge::Release(input) => {
++                    if let TouchpadInput::Key(key) = input
++                        && self.touchpad_debug_modifier == Some(key)
++                    {
++                        self.touchpad_debug_modifier = None;
++                        if !self.physical_keys.contains(&key) {
++                            if canceled && self.screen != Screen::GameModeSwitcher {
++                                self.debug_keys.reset();
++                            } else {
++                                self.debug_key(key, horizon_client::debug_keys::KeyAction::Release);
++                            }
++                        }
++                    }
++                    self.set_touchpad_input(event_loop, context, input, false);
++                }
++                TouchpadEdge::Click(input) => {
++                    self.set_touchpad_input(event_loop, context, input, true);
++                    if !self.touch.touchpad_input_held(input) {
++                        self.set_touchpad_input(event_loop, context, input, false);
++                    }
++                }
++                TouchpadEdge::Modifier(key, pressed) => {
++                    horizon_client_input::modifiers::set_key(
++                        &mut self.touchpad_modifiers,
++                        &mut self.touchpad_modifier_keys,
++                        key,
++                        pressed,
++                    );
++                }
++            }
++        }
++    }
++
++    fn touchpad_debug_key(&mut self, key: KeyCode) -> bool {
++        let name = horizon_client::keybinds::key_name(key);
++        let modifier = name == Some(self.settings.keys.get("key.debug.modifier"));
++        let overlay = name == Some(self.settings.keys.get("key.debug.overlay"));
++        if modifier {
++            self.touchpad_debug_modifier = Some(key);
++        }
++        (modifier || overlay || self.debug_keys.modifier_down)
++            && self.debug_key(key, horizon_client::debug_keys::KeyAction::Press)
++    }
++
++    fn set_touchpad_input(
++        &mut self,
++        event_loop: &dyn EventLoopCtl,
++        context: TouchpadContext,
++        input: TouchpadInput,
++        pressed: bool,
++    ) {
++        use horizon_client_input::held::Source;
++        match input {
++            TouchpadInput::Keyboard => {
++                if pressed {
++                    self.toggle_keyboard_input();
++                }
++            }
++            TouchpadInput::Key(key) => {
++                let _ = self.mapped_key_from_source(key, pressed, false, Source::Touchpad);
++            }
++            TouchpadInput::Mouse(button) if context == TouchpadContext::World => {
++                let _ = self.mouse_mapping(button, pressed, Source::Touchpad);
++            }
++            TouchpadInput::Mouse(button) => {
++                if self.touchpad_menu_context() == Some(context)
++                    && self.touchpad_screen == Some(self.screen)
++                {
++                    self.handle_window_event_inner(
++                        event_loop,
++                        WindowEvent::MouseInput {
++                            device_id: winit::event::DeviceId::dummy(),
++                            state: if pressed {
++                                ElementState::Pressed
++                            } else {
++                                ElementState::Released
++                            },
++                            button,
++                        },
++                    );
++                } else if !pressed && self.drag_button == Some(button) {
++                    self.track_drag_button(button, false);
++                }
++            }
++        }
++    }
++}
+diff --git a/crates/horizon-client/src/game/modding/native_key_mappings.rs b/crates/horizon-client/src/game/modding/native_key_mappings.rs
+index e0bf5fc..b641f08 100644
+--- a/crates/horizon-client/src/game/modding/native_key_mappings.rs
++++ b/crates/horizon-client/src/game/modding/native_key_mappings.rs
+@@ -88,7 +88,7 @@ impl Game<'_> {
+             _ => &[mod_api::KeyAction::Press, mod_api::KeyAction::Release],
+         };
+         for action in actions {
+-            let modifiers = glfw_modifiers(self.modifiers);
++            let modifiers = glfw_modifiers(self.input_modifiers());
+             self.key_input(name, layout_key, raw_code, *action, modifiers);
+         }
+     }
+@@ -100,14 +100,14 @@ impl Game<'_> {
+             KeyAction::Release
+         };
+         let screen_open = self.mod_mappings_screen_open();
+-        let held = glfw_modifiers(self.modifiers);
++        let held = glfw_modifiers(self.input_modifiers());
+         self.native_input
+             .mappings
+             .button(button, action, screen_open, held);
+     }
+     fn mod_mappings_input(&mut self, input: &str, action: KeyAction, mouse: bool) {
+         let screen_open = self.mod_mappings_screen_open();
+-        let held = glfw_modifiers(self.modifiers);
++        let held = glfw_modifiers(self.input_modifiers());
+         self.native_input
+             .mappings
+             .input(input, action, mouse, screen_open, held);
+@@ -127,7 +127,7 @@ impl Game<'_> {
+             && self
+                 .native_input
+                 .mappings
+-                .is_down(mod_id, id, glfw_modifiers(self.modifiers), false)
++                .is_down(mod_id, id, glfw_modifiers(self.input_modifiers()), false)
+     }
+     /// `KeyMapping.consumeClick`. Behind a screen there is none: the screen released them all.
+     pub(in crate::game) fn consume_click(&mut self, mod_id: &str, id: &str) -> bool {
+diff --git a/crates/horizon-client/src/game/native_hooks/client_input_reads.rs b/crates/horizon-client/src/game/native_hooks/client_input_reads.rs
+index 5f6855c..5573acd 100644
+--- a/crates/horizon-client/src/game/native_hooks/client_input_reads.rs
++++ b/crates/horizon-client/src/game/native_hooks/client_input_reads.rs
+@@ -20,7 +20,7 @@ impl Game<'_> {
+     /// The current window modifier keys in the same GLFW encoding as input hooks.
+     /// Cleared when the window loses focus; available even outside a world.
+     pub(in crate::game) fn modifiers(&self) -> ClientModifiers {
+-        ClientModifiers::new(crate::game::glfw_modifiers(self.modifiers))
++        ClientModifiers::new(crate::game::glfw_modifiers(self.input_modifiers()))
+     }
+     /// A vanilla mapping (`key.forward`, `key.jump`, `key.attack`…): whether
+     /// it is held (`KeyMapping.isDown`), and its key's name as Controls shows
+diff --git a/crates/horizon-client/src/game/native_hooks/shared.rs b/crates/horizon-client/src/game/native_hooks/shared.rs
+index f2d1f2d..80c680c 100644
+--- a/crates/horizon-client/src/game/native_hooks/shared.rs
++++ b/crates/horizon-client/src/game/native_hooks/shared.rs
+@@ -927,7 +927,7 @@ impl Game<'_> {
+             &screen,
+             button,
+             delta,
+-            super::glfw_modifiers(self.modifiers),
++            super::glfw_modifiers(self.input_modifiers()),
+             &mut canceled,
+         );
+         if canceled {
+@@ -953,7 +953,7 @@ impl Game<'_> {
+         let Some(screen) = self.screen_view_now() else {
+             return;
+         };
+-        let modifiers = super::glfw_modifiers(self.modifiers);
++        let modifiers = super::glfw_modifiers(self.input_modifiers());
+         match post {
+             ScreenMousePost::Button {
+                 button,
+@@ -988,7 +988,7 @@ impl Game<'_> {
+         let (Some(name), Some(screen)) = (keybinds::key_name(key), self.screen_view_now()) else {
+             return false;
+         };
+-        let modifiers = super::glfw_modifiers(self.modifiers);
++        let modifiers = super::glfw_modifiers(self.input_modifiers());
+         let mut canceled = false;
+         if pressed {
+             self.native_screen_key_pressed_post(&screen, name, repeat, modifiers, &mut canceled);
+@@ -1006,7 +1006,7 @@ impl Game<'_> {
+         let Some(screen) = self.screen_view_now() else {
+             return;
+         };
+-        let modifiers = super::glfw_modifiers(self.modifiers);
++        let modifiers = super::glfw_modifiers(self.input_modifiers());
+         for c in text.chars() {
+             self.native_screen_char_typed_post(&screen, c, modifiers, &mut false);
+         }
+@@ -1060,7 +1060,7 @@ impl Game<'_> {
+             &screen,
+             name,
+             repeat,
+-            super::glfw_modifiers(self.modifiers),
++            super::glfw_modifiers(self.input_modifiers()),
+             &mut canceled,
+         );
+         canceled
+@@ -1076,7 +1076,7 @@ impl Game<'_> {
+         self.native_screen_key_released_pre(
+             &screen,
+             name,
+-            super::glfw_modifiers(self.modifiers),
++            super::glfw_modifiers(self.input_modifiers()),
+             &mut canceled,
+         );
+         canceled
+@@ -1090,7 +1090,7 @@ impl Game<'_> {
+         {
+             return false;
+         }
+-        let modifiers = super::glfw_modifiers(self.modifiers);
++        let modifiers = super::glfw_modifiers(self.input_modifiers());
+         self.with_focused_text_edit(|game, field| {
+             let Some(screen) = game.screen_view_now() else {
+                 return false;
+diff --git a/crates/horizon-client/src/game/runtime/loading_screen.rs b/crates/horizon-client/src/game/runtime/loading_screen.rs
+index f3dfc63..82591c4 100644
+--- a/crates/horizon-client/src/game/runtime/loading_screen.rs
++++ b/crates/horizon-client/src/game/runtime/loading_screen.rs
+@@ -570,6 +570,12 @@ impl ApplicationHandler for App {
+                 );
+             }
+             if let App::Ready(game) = self {
++                if game.host.gui_takes_touch()
++                    && game.host.menu_mouse_touch != Some(touch.id as u64)
++                    && game.host.route_touchpad_event(event_loop, touch)
++                {
++                    return;
++                }
+                 if game.host.menu_escape_touch == Some(touch.id as u64) {
+                     if matches!(touch.phase, winit::event::TouchPhase::Ended | winit::event::TouchPhase::Cancelled) {
+                         game.host.menu_escape_touch = None;
+@@ -615,7 +621,7 @@ impl ApplicationHandler for App {
+                     if touch.phase == winit::event::TouchPhase::Cancelled {
+                         game.host.clear_pixel_touch();
+                     }
+-                    game.host.touch_event(touch);
++                    game.host.touch_event(event_loop, touch);
+                     game.host.capture_pixel_touch_tap();
+                     return;
+                 }
+@@ -655,6 +661,7 @@ impl ApplicationHandler for App {
+         if let App::Ready(game) = self {
+             if let WindowEvent::Touch(touch) = &event
+                 && game.host.gui_takes_touch()
++                && game.host.touchpad_menu_context().is_none()
+                 && touch.phase == winit::event::TouchPhase::Started
+             {
+                 let size = game
+diff --git a/crates/horizon-client/src/game/runtime/window_handler.rs b/crates/horizon-client/src/game/runtime/window_handler.rs
+index 5e5fb80..bc24b83 100644
+--- a/crates/horizon-client/src/game/runtime/window_handler.rs
++++ b/crates/horizon-client/src/game/runtime/window_handler.rs
+@@ -162,7 +162,7 @@ impl Game<'_> {
+             && *button == MouseButton::Left
+             && self.right_click_emulation.is_right_click(
+                 *state == ElementState::Pressed,
+-                self.modifiers.control_key(),
++                self.input_modifiers().control_key(),
+                 cfg!(target_os = "macos") && self.settings.ctrl_click_emulates_right_click,
+             )
+         {
+@@ -204,7 +204,7 @@ impl Game<'_> {
+             Some((
+                 glfw_button(*button),
+                 *state == ElementState::Pressed,
+-                glfw_modifiers(self.modifiers),
++                glfw_modifiers(self.input_modifiers()),
+             ))
+         } else {
+             None
+@@ -328,6 +328,7 @@ impl Game<'_> {
+         );
+         self.touch.set_player_context(flying, swimming, self.riding.is_some(), sneaking);
+         self.prepare_pixel_touch();
++        self.tick_touchpad(event_loop);
+         if !self.focused || !matches!(self.screen, Screen::Inventory | Screen::Creative) {
+             self.pixel_inventory = None;
+         }
+@@ -489,7 +490,7 @@ impl ApplicationHandler for Game<'_> {
+                 ..
+             } = &event
+         {
+-            Some((event.clone(), glfw_modifiers(self.modifiers)))
++            Some((event.clone(), glfw_modifiers(self.input_modifiers())))
+         } else {
+             None
+         };

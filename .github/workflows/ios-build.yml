@@ -1,0 +1,63 @@
+name: xycl-build
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: macos-latest
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: 1.100.0
+          targets: aarch64-apple-ios, wasm32-unknown-unknown
+      - name: Prepare Horizon
+        env:
+          HORIZON_DIR: ${{ runner.temp }}/horizon
+        run: bash scripts/prepare-horizon.sh
+      - name: Apply complete NclRf ABI 1 series
+        env:
+          HORIZON_DIR: ${{ runner.temp }}/horizon
+        run: |
+          set -euo pipefail
+          python3 scripts/apply-nclrf.py
+      - name: Build iOS static library
+        env:
+          HORIZON_DIR: ${{ runner.temp }}/horizon
+        run: |
+          set -euxo pipefail
+          cd "$HORIZON_DIR"
+          IPHONEOS_DEPLOYMENT_TARGET=15.0 cargo build -p horizon-ios --target aarch64-apple-ios --profile fast
+      - name: Package NCLR
+        env:
+          HORIZON_DIR: ${{ runner.temp }}/horizon
+        run: |
+          set -euxo pipefail
+          BUILD_NUMBER="$(TZ=Asia/Shanghai date +%Y%m%d%H%M)" \
+          HORIZON_DIR="$HORIZON_DIR" PROFILE=fast \
+            APP_NAME=NCLR \
+            MAIN_SOURCE="$PWD/ios/main_l1.m" \
+            INFO_PLIST="$PWD/ios/Info-launcher.plist" \
+            BUNDLE_ID=com.meteor8324.mandarin8967 \
+            DISPLAY_NAME="XYCL启动器" \
+            IPA_NAME=XYCL-NCLR-test-unsigned.ipa \
+            ICON_DIR="$PWD/ios/icons" \
+            RESOURCE_DIR="" SHIP_BUNDLE="" \
+            WASM_STD_DIR="$PWD/ios/wasm-std" \
+            BUILD_DIR="$PWD/build-nclr" DIST_DIR="$PWD/dist-nclr" \
+            bash ios/build.sh
+      - name: Upload IPA artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: XYCL-NCLR-test
+          path: |
+            dist-nclr/*.ipa
+            dist-nclr/*.manifest.json
+          if-no-files-found: error

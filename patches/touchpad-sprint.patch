@@ -1,0 +1,350 @@
+diff --git a/crates/horizon-client-render/src/touch.rs b/crates/horizon-client-render/src/touch.rs
+--- a/crates/horizon-client-render/src/touch.rs
++++ b/crates/horizon-client-render/src/touch.rs
+@@ -65,6 +65,10 @@
+     },
+     /// Landed on a control that acted at once; nothing more until it lifts.
+     Ignore,
++    /// Toggles touchpad sprint when the finger lifts on the button.
++    SprintTap,
++    /// Holds touchpad sprint until this finger lifts.
++    SprintHold,
+     /// Holds the shield up.
+     Shield,
+     /// One of a boat's independent paddle controls.
+@@ -152,6 +156,7 @@
+     /// The experimental D-pad's double-tap crouch latch.
+     pixel_sneak_latched: bool,
+     sprint_latched: bool,
++    touchpad_sprint_toggle: Option<bool>,
+     aspect: f32,
+ }
+ 
+@@ -251,6 +256,24 @@
+             .any(|(r, _)| matches!(r, Role::Move(_)))
+     }
+ 
++    /// The player's explicit sprint choice for the current joystick gesture.
++    pub fn touchpad_sprint(&self) -> Option<bool> {
++        if !self.has_touchpad() || !self.settings.bedrock_joystick
++            || !self.moving() || !self.visible(Control::Sprint)
++        {
++            return None;
++        }
++        self.touchpad_sprint_selection()
++    }
++
++    fn touchpad_sprint_selection(&self) -> Option<bool> {
++        if self.touchpad_sprint_is_hold() {
++            Some(self.fingers.values().any(|(role, _)| matches!(role, Role::SprintHold)))
++        } else {
++            self.touchpad_sprint_toggle
++        }
++    }
++
+     /// Whether this finger belongs to the touch controls.
+     pub fn owns_pointer(&self, id: u64) -> bool {
+         self.fingers.contains_key(&id)
+@@ -259,8 +282,10 @@
+     /// Hands a finger to something else (a menu) until it lifts.
+     pub fn ignore(&mut self, id: u64) {
+         self.swipe_fingers.remove(&id);
+-        if matches!(self.fingers.get(&id), Some((Role::PixelSneakTap { .. }, _))) {
+-            self.last_sneak_tap = None;
++        match self.fingers.get(&id) {
++            Some((Role::Move(_), _)) => self.touchpad_sprint_toggle = None,
++            Some((Role::PixelSneakTap { .. }, _)) => self.last_sneak_tap = None,
++            _ => {}
+         }
+         self.fingers.insert(id, (Role::Ignore, [0.0; 2]));
+     }
+@@ -486,6 +511,10 @@
+             return;
+         };
+         match role {
++            Role::Move(_) => self.touchpad_sprint_toggle = None,
++            Role::SprintTap if self.control_at(point) == Some(Control::Sprint) => {
++                self.touchpad_sprint_toggle = Some(self.touchpad_sprint_toggle != Some(true));
++            }
+             Role::Extra(index) => self.extra_release(index),
+             Role::PixelSneakTap { start, since, valid } => {
+                 let now = Instant::now();
+@@ -529,6 +558,7 @@
+     pub fn cancel(&mut self, id: u64) {
+         self.swipe_fingers.remove(&id);
+         match self.fingers.remove(&id) {
++            Some((Role::Move(_), _)) => self.touchpad_sprint_toggle = None,
+             Some((Role::Extra(index), _)) => self.extra_release(index),
+             Some((Role::PixelSneakTap { .. }, _)) => self.last_sneak_tap = None,
+             _ => {}
+@@ -693,6 +723,13 @@
+                     Role::Ignore
+                 }
+             }
++            Some(Control::Sprint) if self.has_touchpad() && self.settings.bedrock_joystick => {
++                if self.touchpad_sprint_is_hold() {
++                    Role::SprintHold
++                } else {
++                    Role::SprintTap
++                }
++            }
+             Some(Control::Sprint) if self.settings.sprint_toggle => {
+                 self.sprint_latched = !self.sprint_latched;
+                 Role::Ignore
+@@ -736,6 +773,7 @@
+         self.last_sneak_tap = None;
+         self.pixel_sneak_latched = false;
+         self.sprint_latched = false;
++        self.touchpad_sprint_toggle = None;
+         self.pending = PadState::default();
+         self.aim = None;
+         self.tap_aim = None;
+@@ -954,7 +992,12 @@
+                 Role::Button(Button::LeftTrigger) | Role::Shield => state.triggers[0] = 1.0,
+                 Role::Button(Button::RightTrigger) => state.triggers[1] = 1.0,
+                 Role::Button(b) => state.set(*b, true),
+-                Role::Look { .. } | Role::PixelSneakTap { .. } | Role::Ignore | Role::Extra(_) => {}
++                Role::Look { .. }
++                | Role::PixelSneakTap { .. }
++                | Role::Ignore
++                | Role::SprintTap
++                | Role::SprintHold
++                | Role::Extra(_) => {}
+             }
+         }
+         if self.boat && self.settings.experimental_pixel_touch {
+diff --git a/crates/horizon-client-render/src/touch/pixel_controls.rs b/crates/horizon-client-render/src/touch/pixel_controls.rs
+--- a/crates/horizon-client-render/src/touch/pixel_controls.rs
++++ b/crates/horizon-client-render/src/touch/pixel_controls.rs
+@@ -414,11 +414,16 @@
+             },
+         };
+         let opacity = self.pixel_placement(control).opacity;
+-        let latched = control == Control::Sneak
+-            && !self.vertical_movement
+-            && !self.swimming
+-            && !self.mounted
+-            && (self.sneaking || self.pixel_sneak_latched);
++        let latched = match control {
++            Control::Sneak => {
++                !self.vertical_movement
++                    && !self.swimming
++                    && !self.mounted
++                    && (self.sneaking || self.pixel_sneak_latched)
++            }
++            Control::Sprint => self.touchpad_sprint_selection() == Some(true),
++            _ => false,
++        };
+         if control == Control::Inventory {
+             bedrock::panel(batch, atlas, bounds, pressed, opacity);
+             let [x, y, width, height] = bounds;
+diff --git a/crates/horizon-client/src/game/network/remote/mod.rs b/crates/horizon-client/src/game/network/remote/mod.rs
+--- a/crates/horizon-client/src/game/network/remote/mod.rs
++++ b/crates/horizon-client/src/game/network/remote/mod.rs
+@@ -6311,6 +6311,12 @@
+             .is_some_and(|r| r.level_load.is_active());
+         let playing = self.screen == Screen::Playing && !loading && !self.dialog_open();
+         let held = |action| playing && self.keys.held(action);
++        let touch_sprint = if playing && stick.is_some() {
++            self.touch.touchpad_sprint()
++        } else {
++            None
++        };
++        let sprint = held(Action::Sprint) || touch_sprint == Some(true);
+         let mut keys = Keys {
+             forward: held(Action::Forward),
+             backward: held(Action::Back),
+@@ -6318,8 +6324,9 @@
+             right: held(Action::Right),
+             jump: held(Action::Jump),
+             shift: held(Action::Sneak),
+-            sprint: held(Action::Sprint),
+-            sprint_suppressed: false,
++            sprint,
++            // Releasing the vanilla sprint key leaves a sprint latched while moving.
++            sprint_suppressed: touch_sprint == Some(false) && !sprint,
+             analog: None,
+         }
+         .with_stick(stick.filter(|_| playing));
+diff --git a/crates/horizon-client/src/game/network/remote/pixel_touch_tests.rs b/crates/horizon-client/src/game/network/remote/pixel_touch_tests.rs
+--- a/crates/horizon-client/src/game/network/remote/pixel_touch_tests.rs
++++ b/crates/horizon-client/src/game/network/remote/pixel_touch_tests.rs
+@@ -1,7 +1,7 @@
+ //! Exercise world gestures through a real Game and its existing interaction fixture.
+ use super::*;
+ use horizon_client::gamepad::PadState;
+-use horizon_client_render::touch::{Mode, TouchControls};
++use horizon_client_render::touch::{Control, Mode, TouchControls};
+ 
+ struct NoEventLoop;
+ impl crate::game::event_loop::EventLoopCtl for NoEventLoop {
+@@ -53,6 +53,58 @@
+     game.apply_touch_attack(attack, false);
+     game.poll_pads(&NoEventLoop);
+     game.reconcile_pixel_touch_use();
++}
++
++#[test]
++#[ignore = "daily"]
++fn touchpad_sprint_switches_while_joystick_keeps_moving() {
++    for trigger in ["tap", "hold"] {
++        with_pressing_game(|game, _, _| {
++            let home = tempfile::tempdir().unwrap();
++            std::fs::write(
++                home.path().join("touchpad.json"),
++                format!(r#"{{"version":1,"movement":"joystick","layouts":{{"world":[
++                    {{"id":"sprint","x":0.30,"y":0.90,"width":0.16,"height":0.16,"trigger":"{trigger}"}}
++                ]}}}}"#),
++            )
++            .unwrap();
++            game.touch = TouchControls::load_ios_controller(Some(home.path()), Some("touchpad"));
++            game.touch.viewport(844, 390);
++            game.focused = true;
++            game.remote.as_mut().unwrap().level_load.finish();
++
++            let movement = [0.14, 0.74];
++            let forward = [0.14, 0.52];
++            let sprint = [0.30, 0.90];
++            assert_eq!(game.touch.control_at(movement), Some(Control::Move));
++            assert_eq!(game.touch.control_at(sprint), Some(Control::Sprint));
++            game.touch.update(1, movement, true, false);
++            game.touch.update(1, forward, false, false);
++            frame(game);
++            let stick = game.pad_move().unwrap();
++            assert!(stick[1] > 0.5);
++
++            let assert_tick = |game: &mut Game<'_>, expected| {
++                frame(game);
++                assert_eq!(game.pad_move(), Some(stick));
++                game.tick_local_player(Vec::new(), Vec3::ZERO, 7).unwrap();
++                let player = game.player.as_ref().unwrap();
++                assert_eq!(player.sprinting, expected, "trigger: {trigger}");
++                assert_eq!(player.has_sprint_modifier(), expected);
++                assert_ne!(game.remote.as_ref().unwrap().last_input & 1, 0);
++            };
++            let hold = trigger == "hold";
++            let mut previous = false;
++            for (finger, active) in (2..6).zip([true, false, true, false]) {
++                game.touch.update(finger, sprint, true, false);
++                assert_tick(game, hold || previous);
++                game.touch.update(finger, sprint, false, true);
++                previous = !hold && active;
++                assert_tick(game, previous);
++                assert_tick(game, previous);
++            }
++        });
++    }
+ }
+ 
+ #[test]
+diff --git a/crates/horizon-client-render/src/touch/touchpad.rs b/crates/horizon-client-render/src/touch/touchpad.rs
+--- a/crates/horizon-client-render/src/touch/touchpad.rs
++++ b/crates/horizon-client-render/src/touch/touchpad.rs
+@@ -179,8 +179,7 @@
+     key: Option<String>,
+     label: Option<String>,
+     background: Option<String>,
+-    #[serde(default)]
+-    trigger: Trigger,
++    trigger: Option<Trigger>,
+     #[serde(default)]
+     swipe: bool,
+     #[serde(default, rename = "showInKeyboardMouseMode")]
+@@ -189,6 +188,7 @@
+ 
+ struct Builtin {
+     geometry: Geometry,
++    trigger: Option<Trigger>,
+     show_in_keyboard_mouse_mode: bool,
+ }
+ 
+@@ -229,6 +229,7 @@
+                     builtin,
+                     Builtin {
+                         geometry: record.geometry,
++                        trigger: record.trigger,
+                         show_in_keyboard_mouse_mode: record.show_in_keyboard_mouse_mode,
+                     },
+                 );
+@@ -244,7 +245,7 @@
+                     background: record
+                         .background
+                         .filter(|file| file.strip_suffix(".png").is_some_and(uuid)),
+-                    trigger: record.trigger,
++                    trigger: record.trigger.unwrap_or_default(),
+                     swipe: record.swipe,
+                     show_in_keyboard_mouse_mode: record.show_in_keyboard_mouse_mode,
+                 });
+@@ -639,6 +640,13 @@
+ 
+     pub fn has_touchpad(&self) -> bool {
+         self.touchpad.is_some()
++    }
++
++    pub(super) fn touchpad_sprint_is_hold(&self) -> bool {
++        self.touchpad
++            .as_ref()
++            .and_then(|profile| profile.layout(Context::World).builtins.get(&(Control::Sprint as usize)))
++            .is_some_and(|button| button.trigger == Some(Trigger::Hold))
+     }
+ 
+     pub fn uses_launcher_keypad(&self) -> bool {
+diff --git a/crates/horizon-client-render/src/touch/tests/mod.rs b/crates/horizon-client-render/src/touch/tests/mod.rs
+--- a/crates/horizon-client-render/src/touch/tests/mod.rs
++++ b/crates/horizon-client-render/src/touch/tests/mod.rs
+@@ -101,6 +101,55 @@
+ }
+ 
+ #[test]
++fn touchpad_sprint_triggers_keep_the_joystick_vector() {
++    let home = tempfile::tempdir().unwrap();
++    for (trigger, hold) in [("", false), (r#","trigger":"tap""#, false), (r#","trigger":"hold""#, true)] {
++        std::fs::write(
++            home.path().join("touchpad.json"),
++            format!(r#"{{"version":1,"movement":"joystick","layouts":{{"world":[
++                {{"id":"sprint","x":0.30,"y":0.90,"width":0.16,"height":0.16{trigger}}}
++            ]}}}}"#),
++        )
++        .unwrap();
++        let mut touch = TouchControls::load_ios_controller(Some(home.path()), Some("touchpad"));
++        touch.viewport(844, 390);
++        let movement = touch.placement(Control::Move);
++        let [x, y] = movement.center;
++        let forward = [x, y - movement.size * 0.45];
++        let sprint = touch.placement(Control::Sprint).center;
++        assert_eq!(touch.control_at(sprint), Some(Control::Sprint));
++        touch.update(1, movement.center, true, false);
++        touch.update(1, forward, false, false);
++        let vector = touch.poll_state().left;
++        assert!(vector[1] > 0.5);
++
++        let mut before = hold.then_some(false);
++        for (finger, active) in (2..6).zip([true, false, true, false]) {
++            touch.update(finger, sprint, true, false);
++            assert_eq!(touch.touchpad_sprint(), if hold { Some(true) } else { before });
++            touch.update(finger, sprint, false, true);
++            before = Some(!hold && active);
++            assert_eq!(touch.touchpad_sprint(), before);
++            assert_eq!(touch.poll_state().left, vector);
++        }
++
++        touch.update(6, sprint, true, false);
++        touch.cancel(6);
++        assert_eq!(touch.touchpad_sprint(), Some(false));
++        touch.update(7, sprint, true, false);
++        touch.update(7, sprint, false, true);
++        assert_eq!(touch.touchpad_sprint(), Some(!hold));
++        touch.update(1, forward, false, true);
++        assert_eq!(touch.touchpad_sprint(), None);
++        touch.update(8, movement.center, true, false);
++        touch.update(8, forward, false, false);
++        assert_eq!(touch.touchpad_sprint(), hold.then_some(false));
++        touch.clear();
++        assert_eq!(touch.touchpad_sprint(), None);
++    }
++}
++
++#[test]
+ fn sprint_toggle_survives_release_and_clears_with_focus() {
+     let mut t = TouchControls::default();
+     t.settings.sprint_toggle = true;

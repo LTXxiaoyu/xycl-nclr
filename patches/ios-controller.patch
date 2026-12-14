@@ -1,0 +1,45 @@
+--- a/crates/horizon-client/src/entry.rs
++++ b/crates/horizon-client/src/entry.rs
+@@ -65,6 +65,30 @@
+ 
+ #[cfg(target_os = "ios")]
+ static IOS_HARDWARE_MOUSE: AtomicBool = AtomicBool::new(false);
++
++#[cfg(target_os = "ios")]
++static IOS_GAMEPAD: std::sync::Mutex<Option<crate::gamepad::PadState>> =
++    std::sync::Mutex::new(None);
++
++#[cfg(target_os = "ios")]
++pub fn set_ios_gamepad_state(buttons: u32, left: [f32; 2], right: [f32; 2], triggers: [f32; 2]) {
++    let axis = |value: f32| if value.is_finite() { value.clamp(-1.0, 1.0) } else { 0.0 };
++    let trigger = |value: f32| if value.is_finite() { value.clamp(0.0, 1.0) } else { 0.0 };
++    let state = crate::gamepad::PadState {
++        buttons: buttons & 0xffff,
++        left: left.map(axis),
++        right: right.map(axis),
++        triggers: triggers.map(trigger),
++    };
++    if let Ok(mut pad) = IOS_GAMEPAD.lock() {
++        *pad = Some(state);
++    }
++}
++
++#[cfg(target_os = "ios")]
++pub(crate) fn ios_gamepad_state() -> crate::gamepad::PadState {
++    IOS_GAMEPAD.lock().ok().and_then(|pad| *pad).unwrap_or_default()
++}
+ 
+ #[cfg(target_os = "ios")]
+ pub fn add_ios_motion(x: f64, y: f64) {
+--- a/crates/horizon-client/src/game/interface/pad/mod.rs
++++ b/crates/horizon-client/src/game/interface/pad/mod.rs
+@@ -418,6 +418,9 @@
+             // held again after it.
+             _ if self.scripted_run() => PadState::default(),
+             Some(state) => state,
++            #[cfg(target_os = "ios")]
++            None => crate::entry::ios_gamepad_state(),
++            #[cfg(not(target_os = "ios"))]
+             None => self.pad.read(),
+         };
+         // A Nintendo pad going by its letters is read that way: its own, or the one

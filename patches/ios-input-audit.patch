@@ -1,0 +1,253 @@
+diff --git a/crates/horizon-client/src/game/interface/pointer_capture.rs b/crates/horizon-client/src/game/interface/pointer_capture.rs
+--- a/crates/horizon-client/src/game/interface/pointer_capture.rs
++++ b/crates/horizon-client/src/game/interface/pointer_capture.rs
+@@ -298,6 +298,15 @@
+             };
+             let name = format!("key.keyboard.{}", suffix.to_ascii_lowercase());
+             if let Some(key) = key_code(&name) {
++                if down && !self.gui_takes_touch() && self.touchpad_debug_key(key) {
++                    continue;
++                }
++                if !down && self.touchpad_debug_modifier == Some(key) {
++                    self.touchpad_debug_modifier = None;
++                    if !self.physical_keys.contains(&key) {
++                        self.debug_key(key, horizon_client::debug_keys::KeyAction::Release);
++                    }
++                }
+                 if matches!(key, KeyCode::ShiftLeft | KeyCode::ControlLeft) {
+                     let slot = usize::from(key == KeyCode::ControlLeft);
+                     let action = if down { horizon_client_input::keymapping::KeyAction::Press }
+@@ -969,23 +978,17 @@
+     ) {
+         for edge in edges {
+             match edge {
+-                TouchpadEdge::ComboPress(TouchpadInput::Key(key))
+-                    if context == TouchpadContext::World && self.touchpad_debug_key(key) => {}
+                 TouchpadEdge::Press(input) | TouchpadEdge::ComboPress(input) => {
+                     self.set_touchpad_input(event_loop, context, input, true)
+                 }
+                 TouchpadEdge::Release(input) => {
+-                    if let TouchpadInput::Key(key) = input
++                    if canceled && self.screen != Screen::GameModeSwitcher
++                        && let TouchpadInput::Key(key) = input
+                         && self.touchpad_debug_modifier == Some(key)
++                        && !self.physical_keys.contains(&key)
+                     {
+                         self.touchpad_debug_modifier = None;
+-                        if !self.physical_keys.contains(&key) {
+-                            if canceled && self.screen != Screen::GameModeSwitcher {
+-                                self.debug_keys.reset();
+-                            } else {
+-                                self.debug_key(key, horizon_client::debug_keys::KeyAction::Release);
+-                            }
+-                        }
++                        self.debug_keys.reset();
+                     }
+                     self.set_touchpad_input(event_loop, context, input, false);
+                 }
+@@ -1033,6 +1036,15 @@
+                 }
+             }
+             TouchpadInput::Key(key) => {
++                if pressed && context == TouchpadContext::World && self.touchpad_debug_key(key) {
++                    return;
++                }
++                if !pressed && self.touchpad_debug_modifier == Some(key) {
++                    self.touchpad_debug_modifier = None;
++                    if !self.physical_keys.contains(&key) {
++                        self.debug_key(key, horizon_client::debug_keys::KeyAction::Release);
++                    }
++                }
+                 let _ = self.mapped_key_from_source(key, pressed, false, Source::Touchpad);
+             }
+             TouchpadInput::Mouse(button) if context == TouchpadContext::World => {
+diff --git a/crates/horizon-client-render/src/touch.rs b/crates/horizon-client-render/src/touch.rs
+--- a/crates/horizon-client-render/src/touch.rs
++++ b/crates/horizon-client-render/src/touch.rs
+@@ -76,6 +76,7 @@
+     /// Holds a controller button.
+     Button(Button),
+     Extra(usize),
++    Debug,
+ }
+ 
+ /// A control's touch area, with a little slop so a finger near the rim
+@@ -401,7 +402,7 @@
+             p.size * scale
+         };
+         p.size = (p.size * self.settings.button_scale).min(aspect).min(1.0);
+-        p.width = width.min(1.0);
++        p.width = width.min(aspect).min(1.0);
+         let half = [p.width / aspect / 2.0, p.size / 2.0];
+         for (c, half) in p.center.iter_mut().zip(half) {
+             *c = c.clamp(half, 1.0 - half);
+@@ -520,6 +521,7 @@
+                 self.touchpad_sprint_toggle = Some(self.touchpad_sprint_toggle != Some(true));
+             }
+             Role::Extra(index) => self.extra_release(index),
++            Role::Debug => self.release_debug(),
+             Role::PixelSneakTap { start, since, valid } => {
+                 let now = Instant::now();
+                 let completed = valid
+@@ -564,6 +566,7 @@
+         match self.fingers.remove(&id) {
+             Some((Role::Move(_), _)) => self.touchpad_sprint_toggle = None,
+             Some((Role::Extra(index), _)) => self.extra_release(index),
++            Some((Role::Debug, _)) => self.release_debug(),
+             Some((Role::PixelSneakTap { .. }, _)) => self.last_sneak_tap = None,
+             _ => {}
+         }
+@@ -572,6 +575,12 @@
+         self.tap_aim = None;
+         self.holding = false;
+         self.holding_use = false;
++    }
++
++    fn release_debug(&mut self) {
++        if !self.fingers.values().any(|(role, _)| matches!(role, Role::Debug)) {
++            self.key_events.push(("F3".into(), false));
++        }
+     }
+ 
+     fn extra_release(&mut self, index: usize) {
+@@ -665,7 +674,7 @@
+         let mut toggle = false;
+         if let Some(c) = control
+             && c != Control::Move
+-            && !matches!(c, Control::Attack | Control::Use | Control::Shield)
++            && !matches!(c, Control::Attack | Control::Use | Control::Shield | Control::Debug)
+             && self.settings.toggle_buttons.contains(&(c as usize))
+         {
+             if self.toggled.remove(&(c as usize)) {
+@@ -704,8 +713,10 @@
+                 Role::Ignore
+             }
+             Some(Control::Debug) => {
+-                self.debug_requested = true;
+-                Role::Ignore
++                if !self.fingers.values().any(|(role, _)| matches!(role, Role::Debug)) {
++                    self.key_events.push(("F3".into(), true));
++                }
++                Role::Debug
+             }
+             Some(Control::Perspective) => {
+                 self.perspective_requested = true;
+@@ -779,6 +790,9 @@
+         }));
+         for index in pressed {
+             self.extra_release(index);
++        }
++        if self.fingers.values().any(|(role, _)| matches!(role, Role::Debug)) {
++            self.key_events.push(("F3".into(), false));
+         }
+         self.fingers.clear();
+         self.swipe_fingers.clear();
+@@ -1016,7 +1030,8 @@
+                 | Role::Ignore
+                 | Role::SprintTap
+                 | Role::SprintHold
+-                | Role::Extra(_) => {}
++                | Role::Extra(_)
++                | Role::Debug => {}
+             }
+         }
+         if self.boat && self.settings.experimental_pixel_touch {
+diff --git a/crates/horizon-client-render/src/touch/tests/mod.rs b/crates/horizon-client-render/src/touch/tests/mod.rs
+--- a/crates/horizon-client-render/src/touch/tests/mod.rs
++++ b/crates/horizon-client-render/src/touch/tests/mod.rs
+@@ -228,9 +228,11 @@
+     assert!(t.auxiliary_at(at));
+     assert!(!t.auxiliary_at(t.settings.placement(Control::Jump).center));
+     t.update(77, at, true, false);
+-    assert!(t.debug_requested && t.owns_pointer(77));
++    assert!(t.owns_pointer(77));
++    assert_eq!(t.key_events(), [("F3".into(), true)]);
+     t.update(77, at, false, true);
+     assert!(!t.owns_pointer(77));
++    assert_eq!(t.key_events(), [("F3".into(), false)]);
+ }
+ 
+ #[test]
+@@ -248,12 +250,17 @@
+     ] {
+         let point = t.settings.placement(control).center;
+         t.update(id, point, true, false);
+-        assert!(matches!(role(&t, id), Role::Ignore));
++        if control == Control::Debug {
++            assert!(matches!(role(&t, id), Role::Debug));
++        } else {
++            assert!(matches!(role(&t, id), Role::Ignore));
++        }
+         assert_eq!(t.poll_state().left, moving);
+         assert_eq!(t.poll_state().triggers, [0.0; 2]);
+         t.update(id, point, false, true);
+     }
+-    assert!(t.debug_requested && t.perspective_requested);
++    assert_eq!(t.key_events(), [("F3".into(), true), ("F3".into(), false)]);
++    assert!(t.perspective_requested);
+     assert!(t.chat_requested && t.settings_requested);
+     t.clear();
+     assert!(!t.debug_requested && !t.perspective_requested && !t.chat_requested);
+@@ -409,3 +416,35 @@
+         [0.0; 2]
+     );
+ }
++
++#[test]
++fn debug_button_holds_f3_through_b_and_releases_on_last_finger() {
++    let mut controls = TouchControls::default();
++    controls.settings.toggle_buttons.push(Control::Debug as usize);
++    let point = controls.placement(Control::Debug).center;
++    controls.update(1, point, true, false);
++    controls.update(2, point, true, false);
++    assert_eq!(controls.key_events(), [("F3".into(), true)]);
++    controls.tap_label("B");
++    assert_eq!(controls.key_events(), [("B".into(), true), ("B".into(), false)]);
++    controls.update(1, point, false, true);
++    assert!(controls.key_events().is_empty());
++    controls.cancel(2);
++    assert_eq!(controls.key_events(), [("F3".into(), false)]);
++    controls.update(3, point, true, false);
++    controls.key_events();
++    controls.clear();
++    assert_eq!(controls.key_events(), [("F3".into(), false)]);
++}
++
++#[test]
++fn wide_legacy_keys_fit_portrait_viewports() {
++    let mut controls = TouchControls::default();
++    controls.viewport(390, 844);
++    let placement = controls.fit(Placement {
++        center: [0.5, 0.5], size: 0.45, width: 1.0, opacity: 1.0,
++    });
++    let [x, y, width, height] = placement.rect(controls.aspect());
++    assert!(x >= 0.0 && y >= 0.0);
++    assert!(x + width <= 1.00001 && y + height <= 1.00001);
++}
+diff --git a/crates/horizon-client/src/game/interface/debug_keys.rs b/crates/horizon-client/src/game/interface/debug_keys.rs
+--- a/crates/horizon-client/src/game/interface/debug_keys.rs
++++ b/crates/horizon-client/src/game/interface/debug_keys.rs
+@@ -90,6 +90,11 @@
+     /// own handling. Returns true when it is used up (a debug combination,
+     /// F3 itself, F3+Escape).
+     pub(super) fn debug_key(&mut self, key: KeyCode, action: KeyAction) -> bool {
++        // Releasing a hardware key cannot release a modifier still held by touch.
++        // Touch release clears its ownership before calling this method.
++        if action == KeyAction::Release && self.touchpad_debug_modifier == Some(key) {
++            return false;
++        }
+         let Some(name) = keybinds::key_name(key) else {
+             return false;
+         };
+diff --git a/crates/horizon-client/src/game.rs b/crates/horizon-client/src/game.rs
+--- a/crates/horizon-client/src/game.rs
++++ b/crates/horizon-client/src/game.rs
+@@ -9093,6 +9093,8 @@
+                 self.set_ios_keyboard_mouse_mode(event_loop, false);
+             }
+             self.reset_touchpad_context(event_loop, None);
++            self.touchpad_debug_modifier = None;
++            self.touch.clear();
+             self.modifiers = winit::keyboard::ModifiersState::empty();
+             self.physical_keys.clear();
+             self.physical_buttons.clear();

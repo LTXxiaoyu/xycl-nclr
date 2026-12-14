@@ -1,0 +1,243 @@
+diff --git a/crates/horizon-client-render/src/hud_layout.rs b/crates/horizon-client-render/src/hud_layout.rs
+index 11b8097..ec46806 100644
+--- a/crates/horizon-client-render/src/hud_layout.rs
++++ b/crates/horizon-client-render/src/hud_layout.rs
+@@ -379,6 +379,16 @@ pub fn crosshair(w: i32, h: i32, attack: Option<f32>, full: bool) -> Vec<GuiDraw
+         .map(crosshair_blend)
+         .collect()
+ }
++/// The attack indicator alone (the draws after the crosshair sprite), for a
++/// touch crosshair the player hides: the game setting still places it at the
++/// centre, so it keeps drawing where the crosshair would be.
++pub fn crosshair_attack(w: i32, h: i32, attack: Option<f32>, full: bool) -> Vec<GuiDraw> {
++    crosshair_draws(w, h, attack, full)
++        .into_iter()
++        .skip(1)
++        .map(crosshair_blend)
++        .collect()
++}
+ fn crosshair_draws(w: i32, h: i32, attack: Option<f32>, full: bool) -> Vec<GuiDraw> {
+     let mut out = vec![sprite("hud/crosshair", (w - 15) / 2, (h - 15) / 2, 15, 15)];
+     if let Some(scale) = attack {
+@@ -943,3 +953,7 @@ fn opaque(color: u32) -> u32 {
+ #[cfg(test)]
+ #[path = "hud_layout_gradient_tests.rs"]
+ mod gradient_tests;
++
++#[cfg(test)]
++#[path = "hud_layout_crosshair_attack_tests.rs"]
++mod crosshair_attack_tests;
+diff --git a/crates/horizon-client-render/src/hud_layout_crosshair_attack_tests.rs b/crates/horizon-client-render/src/hud_layout_crosshair_attack_tests.rs
+new file mode 100644
+index 0000000..0fb461a
+--- /dev/null
++++ b/crates/horizon-client-render/src/hud_layout_crosshair_attack_tests.rs
+@@ -0,0 +1,44 @@
++//! A touch crosshair the player hides still draws the CROSSHAIR attack
++//! indicator, at the same centre position as with the sprite (issue #12).
++use super::{GuiDraw, crosshair, crosshair_attack};
++
++/// Each draw's sprite and rectangle, ignoring the sprite name's lifetime.
++fn shapes(draws: &[GuiDraw]) -> Vec<(&str, [i32; 4])> {
++    draws
++        .iter()
++        .map(|draw| match draw {
++            GuiDraw::Sprite {
++                sprite, x, y, w, h, ..
++            } => (&**sprite, [*x, *y, *w, *h]),
++            other => panic!("crosshair draws are sprites, not {other:?}"),
++        })
++        .collect()
++}
++
++#[test]
++fn the_indicator_keeps_its_place_without_the_crosshair_sprite() {
++    let full = crosshair(854, 480, Some(0.4), false);
++    let hidden = crosshair_attack(854, 480, Some(0.4), false);
++    assert_eq!(shapes(&full)[0].0, "hud/crosshair");
++    assert_eq!(shapes(&hidden), shapes(&full)[1..], "only the sprite goes");
++    // Vanilla's gauge sits 16 pixels under the centre of a 15x15 sprite.
++    assert_eq!(shapes(&hidden)[0].1, [854 / 2 - 8, 480 / 2 - 7 + 16, 16, 4]);
++}
++
++#[test]
++fn off_and_hotbar_settings_draw_no_centre_indicator() {
++    assert!(crosshair_attack(854, 480, None, false).is_empty());
++    assert!(crosshair_attack(854, 480, None, true).is_empty());
++}
++
++#[test]
++fn the_full_indicator_survives_the_hidden_crosshair() {
++    let hidden = crosshair_attack(854, 480, Some(1.0), true);
++    assert_eq!(
++        shapes(&hidden),
++        [(
++            "hud/crosshair_attack_indicator_full",
++            [854 / 2 - 8, 480 / 2 - 7 + 16, 16, 16],
++        )]
++    );
++}
+diff --git a/crates/horizon-client-render/src/touch/aim.rs b/crates/horizon-client-render/src/touch/aim.rs
+index b0287de..86800e3 100644
+--- a/crates/horizon-client-render/src/touch/aim.rs
++++ b/crates/horizon-client-render/src/touch/aim.rs
+@@ -74,14 +74,11 @@ pub fn camera_delta(delta: [f32; 2], width: u32, height: u32, s: &Settings) -> [
+ }
+ 
+ /// The attack indicator to draw (the `attackIndicator` option: 0 off,
+-/// 1 crosshair, 2 hotbar). Without a crosshair, the crosshair gauge moves to
+-/// the hotbar, as in vanilla's hotbar setting.
+-pub fn attack_indicator(setting: u8, crosshair: bool) -> u8 {
+-    if setting == 1 && !crosshair {
+-        2
+-    } else {
+-        setting
+-    }
++/// 1 crosshair, 2 hotbar). Touch controls do not override it: hiding the
++/// crosshair leaves a crosshair indicator where the player can see it, rather
++/// than moving it to the hotbar or turning it off.
++pub fn attack_indicator(setting: u8) -> u8 {
++    setting
+ }
+ 
+ /// The unit ray from the eye through `point` (normalized surface coordinates,
+@@ -214,12 +211,10 @@ mod tests {
+     }
+ 
+     #[test]
+-    fn attack_gauge_moves_to_the_hotbar_without_a_crosshair() {
+-        assert_eq!(attack_indicator(0, false), 0);
+-        assert_eq!(attack_indicator(1, false), 2);
+-        assert_eq!(attack_indicator(1, true), 1);
+-        assert_eq!(attack_indicator(2, false), 2);
+-        assert_eq!(attack_indicator(2, true), 2);
++    fn attack_indicator_keeps_the_players_setting() {
++        assert_eq!(attack_indicator(0), 0);
++        assert_eq!(attack_indicator(1), 1);
++        assert_eq!(attack_indicator(2), 2);
+     }
+ 
+     #[test]
+diff --git a/crates/horizon-client/src/game.rs b/crates/horizon-client/src/game.rs
+index 856650b..5ba1463 100644
+--- a/crates/horizon-client/src/game.rs
++++ b/crates/horizon-client/src/game.rs
+@@ -4994,20 +4994,17 @@ impl Game<'_> {
+             // Hud.extractCrosshair / extractItemHotbar / extractPlayerHealth /
+             // extractVehicleHealth and the experience bar, laid out by hud_layout.
+             // Combat feel Legacy hides the attack indicator unless the player keeps it.
+-            let indicator = if self.pvp_hides_attack_indicator() {
+-                0
+-            } else {
+-                horizon_client_render::touch::attack_indicator(
+-                    self.settings.attack_indicator,
+-                    self.pixel_touch_crosshair(),
+-                )
+-            };
++            let indicator = self.attack_indicator_setting();
+             let delay = horizon_client::attack_strength::delay(self.main_hand_attack_speed());
+             let strength = self.hand_strength.scale(0.0, self.main_hand_attack_speed());
+             // The 3D crosshair (F3) takes the 2D one's place.
+             // Hud.extractCrosshair: a spectator only sees it over something to open.
++            // A touch crosshair the scheme hides still leaves the player's
++            // CROSSHAIR attack indicator at the centre: hiding the sprite does
++            // not move the indicator to the hotbar or turn it off.
++            let touch_crosshair = self.pixel_touch_crosshair();
+             if self.camera_type.is_first_person()
+-                && self.pixel_touch_crosshair()
++                && (touch_crosshair || indicator == 1)
+                 && (!spectator || self.spectator_crosshair())
+                 && !self.debug_crosshair()
+                 && !self.overlay_holds_view()
+@@ -5016,11 +5013,15 @@ impl Game<'_> {
+                 let full = attack.is_some_and(|a| {
+                     hud_layout::full_attack_indicator(a, delay, self.crosshair_living())
+                 });
+-                let draws = hud_layout::crosshair(wi, hi, attack, full);
++                let draws = if touch_crosshair {
++                    hud_layout::crosshair(wi, hi, attack, full)
++                } else {
++                    hud_layout::crosshair_attack(wi, hi, attack, full)
++                };
+                 self.gui_layer("minecraft:crosshair", &mut batch, |g, batch| {
+                     // The custom crosshair takes the sprite's place (the first draw); the
+                     // attack indicator stays.
+-                    if g.custom_crosshair() {
++                    if g.custom_crosshair() && touch_crosshair {
+                         g.draw_custom_crosshair(batch, wi, hi);
+                         hud_layout::paint(batch, &g.gui.atlas, &draws[1..]);
+                     } else {
+diff --git a/crates/horizon-client/src/game/network/remote/pixel_touch_tests.rs b/crates/horizon-client/src/game/network/remote/pixel_touch_tests.rs
+index 3a1a4d2..acc80f0 100644
+--- a/crates/horizon-client/src/game/network/remote/pixel_touch_tests.rs
++++ b/crates/horizon-client/src/game/network/remote/pixel_touch_tests.rs
+@@ -1,6 +1,7 @@
+ //! Exercise world gestures through a real Game and its existing interaction fixture.
+ use super::*;
+ use horizon_client::gamepad::PadState;
++use horizon_client_render::hud_layout;
+ use horizon_client_render::touch::{Control, Mode, TouchControls};
+ 
+ struct NoEventLoop;
+@@ -273,3 +274,38 @@ fn pixel_item_classification_and_crosshair_follow_held_item() {
+         assert!(game.pixel_touch_crosshair());
+     });
+ }
++
++/// Issue #12: hiding the touch crosshair keeps the player's attack-indicator
++/// setting. The centre indicator still draws where the crosshair was, and the
++/// hotbar gauge only appears when the setting asks for it.
++#[test]
++#[ignore = "daily"]
++fn hidden_touch_crosshair_keeps_the_attack_indicator_setting() {
++    with_pressing_game(|game, _, _| {
++        pixel_game(game);
++        assert!(!game.pixel_touch_crosshair(), "the pixel scheme hides its crosshair");
++        for (setting, want) in [(1, 1), (2, 2), (0, 0)] {
++            game.settings.attack_indicator = setting;
++            assert_eq!(game.attack_indicator_setting(), want);
++            assert_eq!(game.settings.attack_indicator, setting, "the saved setting is untouched");
++        }
++
++        let attack = Some(0.5);
++        assert!(hud_layout::crosshair_attack(854, 480, attack, false)
++            .iter()
++            .any(|draw| matches!(draw, hud_layout::GuiDraw::Sprite { sprite, .. }
++                if sprite.ends_with("crosshair_attack_indicator_background"))));
++        assert!(hud_layout::crosshair_attack(854, 480, None, false).is_empty(),
++            "no indicator sprites when the setting is off");
++        assert!(!hud_layout::crosshair_attack(854, 480, attack, false)
++            .iter()
++            .any(|draw| matches!(draw, hud_layout::GuiDraw::Sprite { sprite, .. }
++                if sprite == "hud/crosshair")));
++
++        // Switching to keyboard and mouse restores vanilla's crosshair unchanged.
++        game.touch.settings.experimental_pixel_touch = false;
++        assert!(game.pixel_touch_crosshair());
++        assert_eq!(game.attack_indicator_setting(), 1);
++        assert_eq!(game.settings.attack_indicator, 1);
++    });
++}
+diff --git a/crates/horizon-client/src/game/runtime/pixel_touch.rs b/crates/horizon-client/src/game/runtime/pixel_touch.rs
+index 357d225..674edb2 100644
+--- a/crates/horizon-client/src/game/runtime/pixel_touch.rs
++++ b/crates/horizon-client/src/game/runtime/pixel_touch.rs
+@@ -36,6 +36,18 @@ impl PixelTouchInput {
+ }
+ 
+ impl Game<'_> {
++    /// What the HUD draws for `attackIndicator` (0 off, 1 crosshair, 2 hotbar):
++    /// the saved vanilla setting, unless Combat feel Legacy hides it. Touch
++    /// controls never change it, so a hidden crosshair keeps the player's
++    /// choice (issue #12).
++    pub(super) fn attack_indicator_setting(&self) -> u8 {
++        if self.pvp_hides_attack_indicator() {
++            0
++        } else {
++            touch::attack_indicator(self.settings.attack_indicator)
++        }
++    }
++
+     /// Refresh before Started: Look captures this classification when the finger lands.
+     pub(super) fn prepare_pixel_touch(&mut self) {
+         if !self.touch.settings.experimental_pixel_touch {

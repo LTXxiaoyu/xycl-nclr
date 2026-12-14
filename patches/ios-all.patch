@@ -1,0 +1,4174 @@
+diff --git a/crates/horizon-client-input/Cargo.toml b/crates/horizon-client-input/Cargo.toml
+index 4709566..917c75d 100644
+--- a/crates/horizon-client-input/Cargo.toml
++++ b/crates/horizon-client-input/Cargo.toml
+@@ -10,9 +10,11 @@ description = "The client's input layer: key bindings and their names, mouse, co
+ horizon-mod-api-macros = { path = "../horizon-mod-api-macros" }
+ horizon-engine-slots = { path = "../horizon-engine-slots" }
+ horizon-client-core = { path = "../horizon-client-core" }
+-winit = "0.30.13"
++winit = { version = "0.30.13", default-features = false, features = ["rwh_06"] }
+ log = "0.4"
+ png = "0.18"
++
++[target.'cfg(not(target_os = "ios"))'.dependencies]
+ arboard = { version = "3.6.1", default-features = false, features = ["wayland-data-control"] }
+ 
+ [dev-dependencies]
+diff --git a/crates/horizon-client-input/src/clipboard.rs b/crates/horizon-client-input/src/clipboard.rs
+index 5bf088a..9b97b25 100644
+--- a/crates/horizon-client-input/src/clipboard.rs
++++ b/crates/horizon-client-input/src/clipboard.rs
+@@ -3,7 +3,9 @@
+ //! `isCopy`, `isPaste` and `isCut`, `StringUtil.filterText` and
+ //! `ChatFormatting.stripFormatting`.
+ 
+-use std::cell::{RefCell, RefMut};
++use std::cell::RefCell;
++#[cfg(not(target_os = "ios"))]
++use std::cell::RefMut;
+ use winit::keyboard::{Key, KeyCode, PhysicalKey};
+ 
+ /// A text-editing shortcut (`InputWithModifiers.isSelectAll`, `isCopy`,
+@@ -128,6 +130,7 @@ pub trait Clipboard {
+ /// It reads and writes through `&self`, as a mod's `ClientHost` reaches it.
+ #[derive(Default)]
+ pub struct SystemClipboard {
++    #[cfg(not(target_os = "ios"))]
+     system: RefCell<Option<arboard::Clipboard>>,
+     /// The text Horizon last copied (`horizon-ctl status`).
+     copied: RefCell<Option<String>>,
+@@ -139,6 +142,7 @@ impl SystemClipboard {
+         self.copied.borrow().clone()
+     }
+     /// The system clipboard, connected on first use.
++    #[cfg(not(target_os = "ios"))]
+     fn system(&self) -> RefMut<'_, Option<arboard::Clipboard>> {
+         let mut system = self.system.borrow_mut();
+         if system.is_none() {
+@@ -148,19 +152,26 @@ impl SystemClipboard {
+     }
+     /// `KeyboardHandler.getClipboard`: empty when there is no text.
+     pub fn text(&self) -> String {
+-        let mut system = self.system();
+-        let Some(board) = system.as_mut() else {
+-            return self.copied().unwrap_or_default();
+-        };
+-        match board.get_text() {
+-            Ok(text) => text,
+-            Err(arboard::Error::ContentNotAvailable) => String::new(),
+-            Err(_) => {
+-                // A lost connection (a restarted compositor): reconnect next time.
+-                *system = None;
+-                String::new()
++        #[cfg(not(target_os = "ios"))]
++        {
++            let mut system = self.system();
++            let Some(board) = system.as_mut() else {
++                return self.copied().unwrap_or_default();
++            };
++            match board.get_text() {
++                Ok(text) => text,
++                Err(arboard::Error::ContentNotAvailable) => String::new(),
++                Err(_) => {
++                    // A lost connection (a restarted compositor): reconnect next time.
++                    *system = None;
++                    String::new()
++                }
+             }
+         }
++        #[cfg(target_os = "ios")]
++        {
++            self.copied().unwrap_or_default()
++        }
+     }
+     /// `KeyboardHandler.setClipboard`: empty text is not copied.
+     pub fn set_text(&self, text: &str) {
+@@ -168,11 +179,14 @@ impl SystemClipboard {
+             return;
+         }
+         *self.copied.borrow_mut() = Some(text.to_owned());
+-        let mut system = self.system();
+-        if let Some(board) = system.as_mut()
+-            && board.set_text(text.to_owned()).is_err()
++        #[cfg(not(target_os = "ios"))]
+         {
+-            *system = None;
++            let mut system = self.system();
++            if let Some(board) = system.as_mut()
++                && board.set_text(text.to_owned()).is_err()
++            {
++                *system = None;
++            }
+         }
+     }
+ }
+diff --git a/crates/horizon-client-input/src/keybinds.rs b/crates/horizon-client-input/src/keybinds.rs
+index b08731f..c214ad1 100644
+--- a/crates/horizon-client-input/src/keybinds.rs
++++ b/crates/horizon-client-input/src/keybinds.rs
+@@ -298,23 +298,46 @@ pub use horizon_client_core::key_display::{
+     reset_action_bindings, set_action_binding, set_action_resolver,
+ };
+ 
++/// The key the layout writes, without modifiers. Desktop winit exposes this
++/// through its modifier supplement; iOS has no such extension, but its
++/// `logical_key` is already the unmodified layout key.
++pub fn layout_key(event: &winit::event::KeyEvent) -> winit::keyboard::Key {
++    #[cfg(not(target_os = "ios"))]
++    {
++        use winit::platform::modifier_supplement::KeyEventExtModifierSupplement;
++        event.key_without_modifiers()
++    }
++    #[cfg(target_os = "ios")]
++    {
++        event.logical_key.clone()
++    }
++}
++
+ /// A key event: what the layout writes on its key, without modifiers, names
+ /// that key from now on (`key_display::learn_layout`), so an AZERTY player's
+ /// Q key shows A.
+ pub fn learn_layout(event: &winit::event::KeyEvent) {
+-    use winit::keyboard::{Key, PhysicalKey};
+-    use winit::platform::modifier_supplement::KeyEventExtModifierSupplement;
+-    let PhysicalKey::Code(code) = event.physical_key else {
+-        return;
+-    };
+-    let Some(name) = key_name(code) else {
+-        return;
+-    };
+-    let learn = horizon_client_core::key_display::learn_layout;
+-    match event.key_without_modifiers() {
+-        Key::Character(text) => learn(name, &text),
+-        Key::Dead(Some(c)) => learn(name, c.encode_utf8(&mut [0; 4])),
+-        _ => {}
++    #[cfg(not(target_os = "ios"))]
++    {
++        use winit::keyboard::{Key, PhysicalKey};
++        let PhysicalKey::Code(code) = event.physical_key else {
++            return;
++        };
++        let Some(name) = key_name(code) else {
++            return;
++        };
++        let learn = horizon_client_core::key_display::learn_layout;
++        match layout_key(event) {
++            Key::Character(text) => learn(name, &text),
++            Key::Dead(Some(c)) => learn(name, c.encode_utf8(&mut [0; 4])),
++            _ => {}
++        }
++    }
++    #[cfg(target_os = "ios")]
++    {
++        // iOS has no hardware layout to learn from; the on-screen keypad
++        // supplies the same names directly.
++        let _ = event;
+     }
+ }
+ 
+@@ -355,15 +378,25 @@ pub fn layout_key_name(
+ /// the platform scan code, or the native code winit reports for a key it
+ /// doesn't identify; 0 when there is neither. Stable within a platform only.
+ pub fn raw_key_code(physical: winit::keyboard::PhysicalKey) -> u32 {
+-    use winit::keyboard::{NativeKeyCode, PhysicalKey};
+-    use winit::platform::scancode::PhysicalKeyExtScancode;
+-    match physical {
+-        PhysicalKey::Unidentified(native) => match native {
+-            NativeKeyCode::Android(c) | NativeKeyCode::Xkb(c) => c,
+-            NativeKeyCode::MacOS(c) | NativeKeyCode::Windows(c) => c.into(),
+-            NativeKeyCode::Unidentified => 0,
+-        },
+-        PhysicalKey::Code(_) => physical.to_scancode().unwrap_or(0),
++    #[cfg(not(target_os = "ios"))]
++    {
++        use winit::keyboard::{NativeKeyCode, PhysicalKey};
++        use winit::platform::scancode::PhysicalKeyExtScancode;
++        match physical {
++            PhysicalKey::Unidentified(native) => match native {
++                NativeKeyCode::Android(c) | NativeKeyCode::Xkb(c) => c,
++                NativeKeyCode::MacOS(c) | NativeKeyCode::Windows(c) => c.into(),
++                NativeKeyCode::Unidentified => 0,
++            },
++            PhysicalKey::Code(_) => physical.to_scancode().unwrap_or(0),
++        }
++    }
++    #[cfg(target_os = "ios")]
++    {
++        // winit's iOS backend exposes no scan codes; named physical keys still
++        // reach the game through `layout_key_name`.
++        let _ = physical;
++        0
+     }
+ }
+ 
+diff --git a/crates/horizon-client-input/src/keymapping.rs b/crates/horizon-client-input/src/keymapping.rs
+index fd10c0a..99f1634 100644
+--- a/crates/horizon-client-input/src/keymapping.rs
++++ b/crates/horizon-client-input/src/keymapping.rs
+@@ -81,6 +81,14 @@ impl KeyState {
+             self.is_down = down;
+         }
+     }
++
++    /// Forces the mapping up and drops a pad toggle. A touch attack tapped in
++    /// toggle mode otherwise leaves the mapping down after the finger lifts,
++    /// and set_down(false) cannot clear it.
++    pub fn force_up(&mut self) {
++        self.is_down = false;
++        self.pad_toggled = false;
++    }
+     /// `KeyboardHandler.keyPress` for this mapping's key: a release sets it up
+     /// (`KeyMapping.set(key, false)`); a press or a repeat with no screen open
+     /// sets it down and clicks it (`KeyMapping.set(key, true)`, `KeyMapping.click`).
+diff --git a/crates/horizon-client-lib/Cargo.toml b/crates/horizon-client-lib/Cargo.toml
+index ed7d483..3136fdb 100644
+--- a/crates/horizon-client-lib/Cargo.toml
++++ b/crates/horizon-client-lib/Cargo.toml
+@@ -60,7 +60,7 @@ horizon-narrator = { path = "../horizon-narrator" }
+ # Their runtime is the `mods` feature.
+ horizon-mod-package = { path = "../horizon-mod-package", default-features = false, features = ["index"] }
+ wgpu = { version = "30.0.1", default-features = false, features = ["std", "parking_lot", "vulkan", "metal", "wgsl", "naga-ir"] }
+-winit = "0.30.13"
++winit = { version = "0.30.13", default-features = false, features = ["rwh_06"] }
+ pollster = "0.4"
+ bytemuck = { version = "1.24", features = ["derive"] }
+ glam = "0.30"
+@@ -116,7 +116,10 @@ objc2 = "0.6"
+ objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSApplication", "NSResponder", "NSWindow", "NSScreen"] }
+ objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSArray", "NSString"] }
+ 
+-[target.'cfg(not(target_os = "macos"))'.dependencies]
++[target.'cfg(any(target_os = "linux", target_os = "freebsd", target_os = "openbsd", target_os = "netbsd", target_os = "dragonfly"))'.dependencies]
++winit = { version = "0.30.13", default-features = false, features = ["rwh_06", "x11", "wayland", "wayland-dlopen", "wayland-csd-adwaita"] }
++
++[target.'cfg(all(not(target_os = "macos"), not(target_os = "ios")))'.dependencies]
+ # OpenGL (WGL on Windows, EGL on Linux), the last fallback, for GPUs with no Vulkan or
+ # DirectX 12 driver (`graphicsApi`, graphics.rs).
+ wgpu = { version = "30.0.1", default-features = false, features = ["gles"] }
+diff --git a/crates/horizon-client-render/Cargo.toml b/crates/horizon-client-render/Cargo.toml
+index a9121f7..a25b61b 100644
+--- a/crates/horizon-client-render/Cargo.toml
++++ b/crates/horizon-client-render/Cargo.toml
+@@ -64,7 +64,7 @@ symphonia = { version = "0.5", default-features = false, features = ["ogg", "vor
+ unicode-bidi = "0.3.18"
+ ureq = { version = "2", default-features = false, features = ["tls"] }
+ wgpu = { version = "30.0.1", default-features = false, features = ["std", "parking_lot", "vulkan", "metal", "wgsl", "naga-ir"] }
+-winit = "0.30.13"
++winit = { version = "0.30.13", default-features = false, features = ["rwh_06"] }
+ zip = { version = "9.1.3", default-features = false, features = ["deflate"] }
+ 
+ [target.'cfg(unix)'.dependencies]
+@@ -73,7 +73,10 @@ rustix = { version = "1", default-features = false, features = ["std", "time"] }
+ [target.'cfg(windows)'.dependencies]
+ wgpu = { version = "30.0.1", default-features = false, features = ["dx12"] }
+ 
+-[target.'cfg(not(target_os = "macos"))'.dependencies]
++[target.'cfg(any(target_os = "linux", target_os = "freebsd", target_os = "openbsd", target_os = "netbsd", target_os = "dragonfly"))'.dependencies]
++winit = { version = "0.30.13", default-features = false, features = ["rwh_06", "x11", "wayland", "wayland-dlopen", "wayland-csd-adwaita"] }
++
++[target.'cfg(all(not(target_os = "macos"), not(target_os = "ios")))'.dependencies]
+ wgpu = { version = "30.0.1", default-features = false, features = ["gles"] }
+ 
+ [features]
+diff --git a/crates/horizon-client-render/src/auth.rs b/crates/horizon-client-render/src/auth.rs
+index c3600e8..3b21cb8 100644
+--- a/crates/horizon-client-render/src/auth.rs
++++ b/crates/horizon-client-render/src/auth.rs
+@@ -532,6 +532,17 @@ const MINECRAFT_PROFILE: &str = "https://api.minecraftservices.com/minecraft/pro
+ /// Single-player and integrated servers often send no `textures` property, or
+ /// one without the equipped cape; the client asks the profile endpoint once.
+ pub fn own_textures(session: &AuthSession) -> Option<crate::skins::Textures> {
++    #[cfg(target_os = "ios")]
++    if let Ok(home) = std::env::var("HORIZON_HOME")
++        && let Ok(data) = std::fs::read(Path::new(&home).join(".nclr-appearance.json"))
++        && let Ok(profile) = serde_json::from_slice::<serde_json::Value>(&data)
++        && profile.get("id").and_then(|id| id.as_str()).and_then(parse_uuid) == Some(session.uuid)
++    {
++        let textures = crate::skins::services_profile_textures(&profile);
++        if textures.skin.is_some() || textures.cape.is_some() {
++            return Some(textures);
++        }
++    }
+     let response = agent()
+         .get(MINECRAFT_PROFILE)
+         .set("Authorization", &format!("Bearer {}", session.access_token))
+diff --git a/crates/horizon-client-render/src/gfx.rs b/crates/horizon-client-render/src/gfx.rs
+index f2d3b3a..4acedae 100644
+--- a/crates/horizon-client-render/src/gfx.rs
++++ b/crates/horizon-client-render/src/gfx.rs
+@@ -2211,9 +2211,16 @@ fn backend_order(
+     wgpu_backend: bool,
+ ) -> Vec<wgpu::Backends> {
+     use wgpu::Backends;
+-    if os == "macos" || wgpu_backend {
++    if wgpu_backend {
+         return vec![Backends::default()];
+     }
++    if os == "macos" {
++        return vec![Backends::default()];
++    }
++    // iOS has Metal only; `std::env::consts::OS` is "ios", not "macos".
++    if os == "ios" {
++        return vec![Backends::METAL];
++    }
+     let windows = os == "windows";
+     match api {
+         GraphicsApi::Auto if windows && arch == "aarch64" => {
+@@ -2230,6 +2237,7 @@ fn backends_name(backends: wgpu::Backends) -> &'static str {
+     match backends {
+         wgpu::Backends::VULKAN => "Vulkan",
+         wgpu::Backends::DX12 => "DirectX 12",
++        wgpu::Backends::METAL => "Metal",
+         wgpu::Backends::GL => "OpenGL",
+         _ => "graphics",
+     }
+diff --git a/crates/horizon-client-render/src/gfx/pack_uniforms.rs b/crates/horizon-client-render/src/gfx/pack_uniforms.rs
+index 81e6cf7..dacc5db 100644
+--- a/crates/horizon-client-render/src/gfx/pack_uniforms.rs
++++ b/crates/horizon-client-render/src/gfx/pack_uniforms.rs
+@@ -151,6 +151,8 @@ pub struct PlayerStatus {
+     pub invisible: bool,
+     pub sneaking: bool,
+     pub sprinting: bool,
++    /// Health above zero (`is_alive`).
++    pub alive: bool,
+ }
+ 
+ /// `maxPlayerHunger`, `maxPlayerAir` and `maxPlayerArmor`: Minecraft's own maximums.
+@@ -334,6 +336,7 @@ pub const NAMES: &[&str] = &[
+     "is_invisible",
+     "is_sneaking",
+     "is_sprinting",
++    "is_alive",
+     "endFlashIntensity",
+     "endFlashPosition",
+     "ambientLight",
+@@ -1115,6 +1118,7 @@ fn status_value(name: &str, inputs: &PackInputs) -> Option<Value> {
+         "is_invisible" => flag(status.invisible || status.spectator),
+         "is_sneaking" => flag(status.sneaking),
+         "is_sprinting" => flag(status.sprinting),
++        "is_alive" => flag(status.alive),
+         "endFlashIntensity" => Value::f(&[inputs.end_flash]),
+         _ => return None,
+     })
+diff --git a/crates/horizon-client-render/src/settings.rs b/crates/horizon-client-render/src/settings.rs
+index 550d63c..7c07782 100644
+--- a/crates/horizon-client-render/src/settings.rs
++++ b/crates/horizon-client-render/src/settings.rs
+@@ -409,6 +409,16 @@ impl Settings {
+                 ..Self::default()
+             },
+         };
++        #[cfg(target_os = "ios")]
++        {
++            // Cap iOS rendering to the display target and use paced presentation.
++            settings.max_fps = match std::env::var("HORIZON_IOS_FPS").as_deref() {
++                Ok("60") => 60,
++                _ => 120,
++            };
++            settings.vsync = true;
++            settings.horizon.battery = false;
++        }
+         // Horizon's own key bindings live in horizon-extras.txt, not in options.txt.
+         let emote = settings.extras.emote_key.clone();
+         settings.keys.set("key.emote", &emote);
+diff --git a/crates/horizon-client-render/src/touch.rs b/crates/horizon-client-render/src/touch.rs
+index b38a955..c8d437b 100644
+--- a/crates/horizon-client-render/src/touch.rs
++++ b/crates/horizon-client-render/src/touch.rs
+@@ -59,6 +59,17 @@ enum Role {
+     Shield,
+     /// Holds a controller button.
+     Button(Button),
++    Extra(usize),
++}
++
++/// A control's touch area, with a little slop so a finger near the rim
++/// still presses it. The drawn disc stays the placement's size.
++fn hit(rect: [f32; 4], point: [f32; 2]) -> bool {
++    let pad = 0.018;
++    point[0] >= rect[0] - pad
++        && point[0] <= rect[0] + rect[2] + pad
++        && point[1] >= rect[1] - pad
++        && point[1] <= rect[1] + rect[3] + pad
+ }
+ 
+ /// The on-screen controls' input state. The game feeds it touches with
+@@ -66,6 +77,9 @@ enum Role {
+ #[derive(Default)]
+ pub struct TouchControls {
+     pub settings: Settings,
++    toggled: std::collections::BTreeSet<usize>,
++    extra_latched: std::collections::BTreeSet<usize>,
++    swipe_fingers: std::collections::BTreeSet<u64>,
+     /// The game needs the crosshair whatever the scheme.
+     pub force_crosshair: bool,
+     /// The held item is aimed along the crosshair ([`projectile_crosshair`]).
+@@ -100,6 +114,7 @@ pub struct TouchControls {
+     /// A button was pressed; the game plays the click and clears it.
+     pub clicked: bool,
+     pub chat_requested: bool,
++    pub keyboard_requested: bool,
+     pub settings_requested: bool,
+     pub debug_requested: bool,
+     pub perspective_requested: bool,
+@@ -128,6 +143,14 @@ impl TouchControls {
+         self.aspect = width.max(1) as f32 / height.max(1) as f32;
+     }
+ 
++    /// The persistent system-keyboard button, in the frame's GUI pixels. It
++    /// uses the launcher's editable `keyboard` placement and appears on every
++    /// screen, not only while playing.
++    pub fn keyboard_rect(&self, width: f32, height: f32) -> [f32; 4] {
++        let [x, y, w, h] = self.placement(Control::Keyboard).rect(self.aspect());
++        [x * width, y * height, w * width, h * height]
++    }
++
+     fn aspect(&self) -> f32 {
+         if self.aspect > 0.0 {
+             self.aspect
+@@ -174,7 +197,7 @@ impl TouchControls {
+         Control::ALL.into_iter().any(|c| {
+             Self::auxiliary_control(c)
+                 && self.visible(c)
+-                && layout::contains(self.placement(c).rect(self.aspect()), point)
++                && hit(self.placement(c).rect(self.aspect()), point)
+         })
+     }
+ 
+@@ -191,7 +214,7 @@ impl TouchControls {
+                     && !self.moving()
+                     && layout::contains(area, point);
+             }
+-            layout::contains(self.placement(c).rect(self.aspect()), point)
++            hit(self.placement(c).rect(self.aspect()), point)
+         })
+     }
+ 
+@@ -208,6 +231,7 @@ impl TouchControls {
+ 
+     /// Hands a finger to something else (a menu) until it lifts.
+     pub fn ignore(&mut self, id: u64) {
++        self.swipe_fingers.remove(&id);
+         self.fingers.insert(id, (Role::Ignore, [0.0; 2]));
+     }
+ 
+@@ -287,9 +311,9 @@ impl TouchControls {
+             // so it never covers the jump, sneak or sprint buttons.
+             let inventory = self.placement(Control::Inventory);
+             let side = if self.settings.left_handed { -1.0 } else { 1.0 };
+-            let half = p.size / aspect / 2.0;
++            let half = p.effective_width() / aspect / 2.0;
+             p.center[0] = (inventory.center[0]
+-                + side * ((inventory.size + p.size) / 2.0 + 0.015) / aspect)
++                + side * ((inventory.effective_width() + p.effective_width()) / 2.0 + 0.015) / aspect)
+                 .clamp(half, 1.0 - half);
+         }
+         p
+@@ -298,8 +322,15 @@ impl TouchControls {
+     /// Scales a placement by `button_scale` and keeps it inside the surface.
+     fn fit(&self, mut p: Placement) -> Placement {
+         let aspect = self.aspect();
++        let scale = self.settings.button_scale;
++        let width = if p.width.is_finite() && p.width > 0.0 {
++            p.width * scale
++        } else {
++            p.size * scale
++        };
+         p.size = (p.size * self.settings.button_scale).min(aspect).min(1.0);
+-        let half = [p.size / aspect / 2.0, p.size / 2.0];
++        p.width = width.min(1.0);
++        let half = [p.width / aspect / 2.0, p.size / 2.0];
+         for (c, half) in p.center.iter_mut().zip(half) {
+             *c = c.clamp(half, 1.0 - half);
+         }
+@@ -324,10 +355,10 @@ impl TouchControls {
+     pub fn shield_held(&self) -> bool {
+         self.settings.shield_button
+             && self.shield_available
+-            && self
++            && (self.toggled.contains(&(Control::Shield as usize)) || self
+                 .fingers
+                 .values()
+-                .any(|(r, _)| matches!(r, Role::Shield))
++                .any(|(r, _)| matches!(r, Role::Shield)))
+     }
+ 
+     /// Where the touch marker goes in the tap schemes: under a look finger, or
+@@ -390,16 +421,24 @@ impl TouchControls {
+                 *dragged |= ((point[0] - start[0]) * aspect).hypot(point[1] - start[1]) > DRAG_SLOP;
+                 *dragged
+             }
+-            // In the crosshair schemes the attack button can steer while it mines.
+-            Role::Button(Button::RightTrigger) => attack_look,
++            // The attack button steers only through the per-key swipe toggle below.
++            Role::Button(Button::RightTrigger) => false,
++            Role::Extra(_) => false,
+             _ => false,
+-        };
++        } || self.swipe_fingers.contains(&id);
+         let delta = [point[0] - previous[0], point[1] - previous[1]];
+         *previous = point;
+         if turns { delta } else { [0.0; 2] }
+     }
+ 
+     fn lift(&mut self, id: u64) {
++        self.swipe_fingers.remove(&id);
++        if let Some((Role::Extra(index), _)) = self.fingers.get(&id) {
++            let index = *index;
++            self.fingers.remove(&id);
++            self.extra_release(index);
++            return;
++        }
+         let Some((
+             Role::Look {
+                 start,
+@@ -420,8 +459,75 @@ impl TouchControls {
+         }
+     }
+ 
++    pub fn cancel(&mut self, id: u64) {
++        self.swipe_fingers.remove(&id);
++        if let Some((Role::Extra(index), _)) = self.fingers.remove(&id) {
++            self.extra_release(index);
++        }
++        self.pending = PadState::default();
++        self.pending_tap = None;
++        self.tap_aim = None;
++        self.holding = false;
++        self.holding_use = false;
++    }
++
++    fn extra_release(&mut self, index: usize) {
++        if let Some(button) = self.settings.extra_buttons.get(index) {
++            self.key_events.push((button.label.clone(), false));
++        }
++    }
++
++    fn extra_placement(&self, index: usize) -> Placement {
++        self.fit(self.settings.extra_buttons[index].placement)
++    }
++
+     fn land(&mut self, id: u64, point: [f32; 2]) {
+-        let role = match self.control_at(point) {
++        self.swipe_fingers.remove(&id);
++        if !self.auxiliary_only && let Some(index) = (0..self.settings.extra_buttons.len()).rev()
++            .find(|&index| layout::contains(self.extra_placement(index).rect(self.aspect()), point))
++        {
++            let button = &self.settings.extra_buttons[index];
++            let swipe_through = button.swipe_through;
++            self.clicked = true;
++            if button.toggle {
++                let down = if self.extra_latched.remove(&index) {
++                    false
++                } else {
++                    self.extra_latched.insert(index);
++                    true
++                };
++                self.key_events.push((button.label.clone(), down));
++                self.fingers.insert(id, (Role::Ignore, point));
++                if swipe_through {
++                    self.swipe_fingers.insert(id);
++                }
++            } else if !self.fingers.values().any(|(role, _)| matches!(role, Role::Extra(i) if *i == index)) {
++                self.key_events.push((button.label.clone(), true));
++                self.fingers.insert(id, (Role::Extra(index), point));
++                if swipe_through {
++                    self.swipe_fingers.insert(id);
++                }
++            }
++            return;
++        }
++        let control = self.control_at(point);
++        let swipe_through = control.is_some_and(|c| {
++            c != Control::Move && self.settings.swipe_buttons.contains(&(c as usize))
++        });
++        let mut toggle = false;
++        if let Some(c) = control
++            && c != Control::Move
++            && !matches!(c, Control::Attack | Control::Use | Control::Shield)
++            && self.settings.toggle_buttons.contains(&(c as usize))
++        {
++            if self.toggled.remove(&(c as usize)) {
++                self.fingers.insert(id, (Role::Ignore, point));
++                return;
++            }
++            self.toggled.insert(c as usize);
++            toggle = true;
++        }
++        let role = match control {
+             Some(Control::Move) if !self.moving() => Role::Move(if self.dynamic_joystick() {
+                 point
+             } else {
+@@ -454,8 +560,14 @@ impl TouchControls {
+                 self.perspective_requested = true;
+                 Role::Ignore
+             }
++            Some(Control::Keyboard) => {
++                self.keyboard_requested = true;
++                Role::Ignore
++            }
+             Some(Control::Sneak)
+-                if self.settings.mode == Mode::Dpad
++                if !toggle
++                    && !self.settings.launcher_trigger_modes
++                    && self.settings.mode == Mode::Dpad
+                     && !self.vertical_movement
+                     && !self.swimming
+                     && !self.mounted =>
+@@ -486,7 +598,10 @@ impl TouchControls {
+                 committed: false,
+             },
+         };
+-        self.fingers.insert(id, (role, point));
++        self.fingers.insert(id, (if toggle { Role::Ignore } else { role }, point));
++        if swipe_through {
++            self.swipe_fingers.insert(id);
++        }
+         // Latch the press so a tap shorter than a tick still reaches the game.
+         match role {
+             Role::Button(Button::LeftTrigger) => self.pending.triggers[0] = 1.0,
+@@ -498,7 +613,18 @@ impl TouchControls {
+ 
+     /// Lets go of everything: fingers, latched presses, requests.
+     pub fn clear(&mut self) {
++        self.key_events.retain(|(_, down)| !*down);
++        let mut pressed = std::mem::take(&mut self.extra_latched);
++        pressed.extend(self.fingers.values().filter_map(|(role, _)| match role {
++            Role::Extra(index) => Some(*index),
++            _ => None,
++        }));
++        for index in pressed {
++            self.extra_release(index);
++        }
+         self.fingers.clear();
++        self.swipe_fingers.clear();
++        self.toggled.clear();
+         self.last_sneak_tap = None;
+         self.sprint_latched = false;
+         self.pending = PadState::default();
+@@ -509,6 +635,7 @@ impl TouchControls {
+         self.holding_use = false;
+         self.holding = false;
+         self.chat_requested = false;
++        self.keyboard_requested = false;
+         self.settings_requested = false;
+         self.debug_requested = false;
+         self.perspective_requested = false;
+@@ -517,11 +644,53 @@ impl TouchControls {
+     /// A short world tap since the last call, and whether it uses the item.
+     /// A tap never holds attack or use into the next tick: the game acts once
+     /// at [`Self::aim`].
++    /// A tap on the dedicated system-keyboard button since the last call.
++    pub fn take_keyboard_request(&mut self) -> bool {
++        std::mem::take(&mut self.keyboard_requested)
++    }
++
+     pub fn take_tap(&mut self) -> Option<bool> {
+         self.pending_tap.take()
+     }
+ 
+     /// Key or action presses for the game's key bindings since the last call.
++    pub fn extra_attack_held(&self) -> bool {
++        self.settings.extra_buttons.iter().enumerate().any(|(index, button)| {
++            button.label == "MouseLeft" &&
++                (self.extra_latched.contains(&index) || self.fingers.values().any(|(role, _)| {
++                    matches!(role, Role::Extra(active) if *active == index)
++                }))
++        })
++    }
++
++    /// A menu key under a point, for the inventory (0) or pause (1) screen.
++    pub fn menu_button_at(&self, screen: u8, point: [f32; 2]) -> Option<usize> {
++        self.settings
++            .menu_buttons
++            .iter()
++            .position(|button| {
++                button.screen == screen
++                    && layout::contains(button.placement.rect(self.aspect()), point)
++            })
++    }
++
++    pub fn menu_button_label(&self, index: usize) -> Option<&str> {
++        self.settings.menu_buttons.get(index).map(|button| button.label.as_str())
++    }
++
++    /// A finger is turning the camera; gyro input pauses so both do not add.
++    pub fn look_dragging(&self) -> bool {
++        self.fingers.values().any(|(role, _)| {
++            matches!(role, Role::Look { dragged: true, .. })
++        })
++    }
++
++    /// Queues one press and release for a custom menu key.
++    pub fn tap_label(&mut self, label: &str) {
++        self.key_events.push((label.to_owned(), true));
++        self.key_events.push((label.to_owned(), false));
++    }
++
+     pub fn key_events(&mut self) -> Vec<(String, bool)> {
+         std::mem::take(&mut self.key_events)
+     }
+@@ -562,7 +731,17 @@ impl TouchControls {
+             if committed {
+                 self.holding = true;
+                 self.holding_use = held_use;
+-                state.triggers[usize::from(!held_use)] = 1.0;
++                // A long press on the world stands in for a missing button.
++                // With an attack or use key already on screen, a second finger
++                // resting on the world must not keep that action held once the
++                // key itself is released.
++                let control = if held_use { Control::Use } else { Control::Attack };
++                let extra = if held_use { "MouseRight" } else { "MouseLeft" };
++                let has_button = self.visible(control)
++                    || self.settings.extra_buttons.iter().any(|b| b.label == extra);
++                if !has_button {
++                    state.triggers[usize::from(!held_use)] = 1.0;
++                }
+             }
+         }
+         state
+@@ -588,6 +767,17 @@ impl TouchControls {
+     /// The controller state the fingers hold right now.
+     pub fn state(&self) -> PadState {
+         let mut state = PadState::default();
++        for control in Control::ALL {
++            if !self.toggled.contains(&(control as usize)) || !self.visible(control) {
++                continue;
++            }
++            match Self::button(control) {
++                Some(Button::LeftTrigger) => state.triggers[0] = 1.0,
++                Some(Button::RightTrigger) => state.triggers[1] = 1.0,
++                Some(button) => state.set(button, true),
++                None => {}
++            }
++        }
+         if self.settings.sprint_toggle && self.settings.sprint_button && self.sprint_latched {
+             state.set(Button::LeftStick, true);
+         }
+@@ -595,21 +785,37 @@ impl TouchControls {
+             match role {
+                 Role::Move(anchor) => {
+                     let radius = self.placement(Control::Move).size / 2.0;
+-                    let mut left = [
++                    let raw = [
+                         (point[0] - anchor[0]) * self.aspect() / radius,
+                         (anchor[1] - point[1]) / radius,
+                     ];
+                     if self.settings.mode == Mode::Dpad {
+-                        left = left.map(|v| if v.abs() < 1.0 / 3.0 { 0.0 } else { v.signum() });
++                        let mut left = raw
++                            .map(|v| if v.abs() < 1.0 / 3.0 { 0.0 } else { v.signum() });
++                        state.left = left;
++                        if left[1] > 0.5
++                            && self.settings.sprint_with_joystick
++                        {
++                            state.set(Button::LeftStick, true);
++                        }
++                        continue;
+                     }
++                    // A small centre dead zone, then a smooth 0..1 ramp: a
++                    // resting thumb does not creep the player, and a full push
++                    // still reaches walking speed.
++                    let dead = self.settings.joystick_deadzone;
++                    let length = raw[0].hypot(raw[1]);
++                    let magnitude = ((length - dead) / (1.0 - dead)).clamp(0.0, 1.0);
++                    let direction = if length > 0.0 {
++                        [raw[0] / length, raw[1] / length]
++                    } else {
++                        [0.0, 0.0]
++                    };
++                    state.left = [direction[0] * magnitude, direction[1] * magnitude];
+                     // Pushing forward past the joystick's rim sprints; coming
+                     // back inside stops.
+-                    let sprint = left[1] > 1.0;
+-                    let length = left[0].hypot(left[1]).max(1.0);
+-                    state.left = left.map(|v| v / length);
+-                    if sprint
++                    if raw[1] > 1.0
+                         && self.settings.sprint_with_joystick
+-                        && self.settings.mode != Mode::Dpad
+                     {
+                         state.set(Button::LeftStick, true);
+                     }
+@@ -617,7 +823,7 @@ impl TouchControls {
+                 Role::Button(Button::LeftTrigger) | Role::Shield => state.triggers[0] = 1.0,
+                 Role::Button(Button::RightTrigger) => state.triggers[1] = 1.0,
+                 Role::Button(b) => state.set(*b, true),
+-                Role::Look { .. } | Role::Ignore => {}
++                Role::Look { .. } | Role::Ignore | Role::Extra(_) => {}
+             }
+         }
+         state
+diff --git a/crates/horizon-client-render/src/touch/draw.rs b/crates/horizon-client-render/src/touch/draw.rs
+index 9e8d8e4..94e69c8 100644
+--- a/crates/horizon-client-render/src/touch/draw.rs
++++ b/crates/horizon-client-render/src/touch/draw.rs
+@@ -10,16 +10,42 @@
+ use super::{Control, Mode, Placement, Role, TouchControls, layout};
+ use crate::gamepad::{Button, PadState};
+ use crate::hud::{HudAtlas, HudBatch, rgba};
+-use crate::lang;
+ 
+ const BUTTON: &str = "gui/sprites/widget/button";
+ const BUTTON_HELD: &str = "gui/sprites/widget/button_highlighted";
+ 
+ impl TouchControls {
++    /// Menu keys share the menu coordinates with the ESC and keyboard
++    /// overlays. They are taps, so no pressed state is drawn.
++    pub fn draw_menu(&self, b: &mut HudBatch, a: &HudAtlas, screen: u8) {
++        for spec in self
++            .settings
++            .menu_buttons
++            .iter()
++            .filter(|button| button.screen == screen)
++        {
++            let p = spec.placement;
++            let bounds = control_bounds(b, p.center, p.effective_width(), p.size);
++            button(
++                b,
++                a,
++                bounds,
++                &spec.label,
++                false,
++                rgba(255, 255, 255, alpha(p.opacity)),
++                self.settings.button_style,
++            );
++        }
++    }
++
+     /// Draws every visible control, then the tap marker in the tap schemes.
+     pub fn draw(&self, b: &mut HudBatch, a: &HudAtlas) {
+         let state = self.state();
+         for control in Control::ALL {
++            // Drawn once by the shell as a persistent overlay on every screen.
++            if control == Control::Keyboard {
++                continue;
++            }
+             if !self.visible(control) {
+                 continue;
+             }
+@@ -29,14 +55,24 @@ impl TouchControls {
+                 self.draw_move(b, a, p, &state, color);
+                 continue;
+             }
+-            let bounds = square(b, p.center, p.size);
++            let bounds = control_bounds(b, p.center, p.effective_width(), p.size);
+             let rect = p.rect(self.aspect());
+             let pressed = self.held(control, &state)
+                 || self
+                     .fingers
+                     .values()
+                     .any(|(_, point)| layout::contains(rect, *point));
+-            button(b, a, bounds, &self.label(control), pressed, color);
++            button(b, a, bounds, &self.label(control), pressed, color, self.settings.button_style);
++        }
++        if !self.auxiliary_only {
++            for (index, extra) in self.settings.extra_buttons.iter().enumerate() {
++                let p = self.extra_placement(index);
++                let pressed = self.extra_latched.contains(&index)
++                    || self.fingers.values().any(|(role, _)| matches!(role, super::Role::Extra(i) if *i == index));
++                let bounds = control_bounds(b, p.center, p.effective_width(), p.size);
++                button(b, a, bounds, &extra.label, pressed,
++                       rgba(255, 255, 255, alpha(p.opacity)), self.settings.button_style);
++            }
+         }
+         if let Some(point) = self.pointer() {
+             let center = [point[0] * b.width, point[1] * b.height];
+@@ -52,6 +88,39 @@ impl TouchControls {
+         }
+     }
+ 
++    /// The persistent keyboard button, using the same atlas, shape, opacity
++    /// and label treatment as every other touch control.
++    pub fn draw_keyboard_overlay(&self, b: &mut HudBatch, a: &HudAtlas) {
++        let p = self.placement(Control::Keyboard);
++        let bounds = control_bounds(b, p.center, p.effective_width(), p.size);
++        button(
++            b,
++            a,
++            bounds,
++            "键盘",
++            false,
++            rgba(255, 255, 255, alpha(p.opacity)),
++            self.settings.button_style,
++        );
++    }
++
++    /// The menu's ESC button: the same atlas, shape, opacity and label
++    /// treatment as the in-game keys, so the overlay looks like the rest of
++    /// the controls instead of a plain grey box.
++    pub fn draw_menu_escape(&self, b: &mut HudBatch, a: &HudAtlas, inventory: bool) {
++        let [x, y, w, h] = self.settings.menu_escape_rect(inventory, b.width, b.height);
++        let opacity = self.settings.menu_escape[if inventory { 0 } else { 1 }].opacity;
++        button(
++            b,
++            a,
++            [x, y, w, h],
++            "ESC",
++            false,
++            rgba(255, 255, 255, alpha(opacity)),
++            self.settings.button_style,
++        );
++    }
++
+     /// Whether a control shows as held: its button is down, or it latched.
+     fn held(&self, control: Control, state: &PadState) -> bool {
+         if control == Control::Sneak && self.sneaking {
+@@ -64,30 +133,47 @@ impl TouchControls {
+         })
+     }
+ 
+-    /// The label a control's button shows, in the player's language. Key
+-    /// names and symbols ("F3", "II") read the same in every language.
++    /// The label a control's button shows. The iOS port drives the game as a
++    /// keyboard and mouse, so it shows key names instead of controller glyphs.
+     fn label(&self, control: Control) -> String {
+-        let vertical = self.swimming || self.vertical_movement;
++        if self.settings.icon_labels {
++            let icon = match control {
++                Control::Move => return String::new(),
++                Control::Pause => "II",
++                Control::Inventory => "E",
++                Control::Debug => "F3",
++                Control::Perspective => "F5",
++                Control::Sprint => ">>",
++                Control::Jump => "^",
++                Control::Sneak => "v",
++                Control::Attack => "X",
++                Control::Use => "+",
++                Control::Chat => "T",
++                Control::Settings => "*",
++                Control::Offhand => "F",
++                Control::Shield => "O",
++                Control::Keyboard => "K",
++            };
++            return icon.to_owned();
++        }
+         let key = match control {
+             Control::Move => return String::new(),
+-            Control::Pause => return "II".to_owned(),
+-            Control::Inventory => return "...".to_owned(),
+-            Control::Debug => return "F3".to_owned(),
+-            Control::Perspective => return "F5".to_owned(),
+-            Control::Sprint => "horizon.touch.sprint",
+-            Control::Jump if vertical => "horizon.touch.up",
+-            Control::Jump => "horizon.touch.jump",
+-            Control::Sneak if vertical => "horizon.touch.down",
+-            Control::Sneak if self.mounted => "horizon.touch.dismount",
+-            Control::Sneak => "horizon.touch.sneak",
+-            Control::Attack => "horizon.touch.attack",
+-            Control::Use => "horizon.touch.use",
+-            Control::Chat => "horizon.touch.chat",
+-            Control::Settings => "horizon.touch.settings",
+-            Control::Offhand => "horizon.touch.swap",
+-            Control::Shield => "horizon.touch.shield",
++            Control::Pause => "ESC",
++            Control::Inventory => "E",
++            Control::Debug => "F3",
++            Control::Perspective => "F5",
++            Control::Sprint => "CTRL",
++            Control::Jump => "SPACE",
++            Control::Sneak => "SHIFT",
++            Control::Attack => "LMB",
++            Control::Use => "RMB",
++            Control::Chat => "T",
++            Control::Settings => "F1",
++            Control::Offhand => "F",
++            Control::Shield => "RMB",
++            Control::Keyboard => "KEY",
+         };
+-        lang::get(key)
++        key.to_owned()
+     }
+ 
+     /// The joystick (a rim and a knob) or the D-pad (four arrow buttons).
+@@ -109,16 +195,17 @@ impl TouchControls {
+             None if self.dynamic_joystick() => return,
+             _ => p.center,
+         };
+-        let [x, y, size, _] = square(b, center, p.size);
++        let [x, y, width, height] = control_bounds(b, center, p.effective_width(), p.size);
++        let size = width.min(height);
+         if self.settings.mode == Mode::Dpad {
+-            let cell = size / 3.0;
++            let cell = [width / 3.0, height / 3.0];
+             for ([dx, dy], label, pressed) in dpad(state.left) {
+-                let bounds = [x + cell * dx, y + cell * dy, cell, cell];
+-                button(b, a, bounds, label, pressed, color);
++                let bounds = [x + cell[0] * dx, y + cell[1] * dy, cell[0], cell[1]];
++                button(b, a, bounds, label, pressed, color, self.settings.button_style);
+             }
+             return;
+         }
+-        let middle = [x + size / 2.0, y + size / 2.0];
++        let middle = [x + width / 2.0, y + height / 2.0];
+         let [r, g, blue, opacity] = color.to_le_bytes();
+         ring(b, a, middle, size / 2.0, color);
+         disc(b, a, middle, size / 2.0, rgba(0, 0, 0, opacity / 3));
+@@ -147,14 +234,16 @@ fn knob(middle: [f32; 2], left: [f32; 2], size: f32) -> [f32; 2] {
+     ]
+ }
+ 
+-/// A placement's square in GUI pixels, `[x, y, size, size]`.
+-fn square(b: &HudBatch, center: [f32; 2], size: f32) -> [f32; 4] {
+-    let size = size * b.height;
++/// A placement's bounds in GUI pixels, `[x, y, width, height]`. Width and
++/// height are both normalized to the surface height.
++fn control_bounds(b: &HudBatch, center: [f32; 2], width: f32, height: f32) -> [f32; 4] {
++    let width = width * b.height;
++    let height = height * b.height;
+     [
+-        center[0] * b.width - size / 2.0,
+-        center[1] * b.height - size / 2.0,
+-        size,
+-        size,
++        center[0] * b.width - width / 2.0,
++        center[1] * b.height - height / 2.0,
++        width,
++        height,
+     ]
+ }
+ 
+@@ -171,42 +260,36 @@ fn button(
+     label: &str,
+     pressed: bool,
+     color: u32,
++    style: u8,
+ ) {
+     let [x, y, w, h] = bounds;
+     let [r, g, blue, opacity] = color.to_le_bytes();
+-    if a.sprites.contains_key(BUTTON) {
+-        let sprite = if pressed && a.sprites.contains_key(BUTTON_HELD) {
+-            BUTTON_HELD
+-        } else {
+-            BUTTON
+-        };
+-        crate::ui::nine_slice(b, a, sprite, x, y, w, h, color);
++    let radius = w.min(h) / 2.0;
++    let middle = [x + w / 2.0, y + h / 2.0];
++    // NCLR's own controls: a flat translucent disc with a hairline rim, no
++    // resource-pack button sprite. Held buttons fill slightly brighter.
++    let fill = if pressed { 92 } else { 46 };
++    if style == 1 {
++        square_outline(b, a, bounds, 1.6, rgba(255, 255, 255, (u16::from(opacity) * 170 / 255) as u8));
++        if pressed {
++            square_fill(b, a, bounds, rgba(255, 255, 255, (u16::from(opacity) * 34 / 255) as u8));
++        }
+     } else {
+-        let fill = if pressed { 150 } else { 90 };
+-        b.fill(
+-            a,
+-            x,
+-            y,
+-            w,
+-            h,
+-            rgba(0, 0, 0, (u16::from(opacity) * fill / 255) as u8),
+-        );
+-        for edge in [
+-            [x, y, w, 1.0],
+-            [x, y + h - 1.0, w, 1.0],
+-            [x, y, 1.0, h],
+-            [x + w - 1.0, y, 1.0, h],
+-        ] {
+-            b.fill(a, edge[0], edge[1], edge[2], edge[3], color);
++        disc(b, a, middle, radius, rgba(0, 0, 0, (u16::from(opacity) * fill / 255) as u8));
++        if style != 2 {
++            ring(b, a, middle, radius, rgba(255, 255, 255, (u16::from(opacity) * 150 / 255) as u8));
++        }
++        if pressed {
++            ring(b, a, middle, (radius - 2.0).max(0.0), rgba(255, 255, 255, (u16::from(opacity) * 220 / 255) as u8));
+         }
+     }
+     if label.is_empty() {
+         return;
+     }
+     let text = if pressed {
+-        rgba(r / 2 + 127, g / 2 + 127, blue / 2, opacity)
++        rgba(255, 255, 255, opacity)
+     } else {
+-        color
++        rgba(r, g, blue, opacity)
+     };
+     let drop = if pressed { (h / 18.0).min(2.0) } else { 0.0 };
+     let width = HudBatch::text_width(a, label);
+@@ -219,15 +302,23 @@ fn button(
+         text,
+         true,
+     );
+-    // Shrink a long label to fit, never grow a short one: the width leaves 3
+-    // pixels each side, and the height cap keeps the 8-pixel line inside the
+-    // same margin, never above full size.
+     let fit_width = (w - 6.0).max(1.0) / width.max(1.0);
+     let height_cap = ((h - 6.0).max(1.0) / 8.0).min(1.0);
+     let scale = fit_width.min(height_cap);
+     b.scale_since(start, x + w / 2.0, y + h / 2.0 + drop, scale, scale);
+ }
+ 
++fn square_fill(b: &mut HudBatch, a: &HudAtlas, [x, y, w, h]: [f32; 4], color: u32) {
++    b.fill_quad(a, [[x, y], [x + w, y], [x + w, y + h], [x, y + h]], color);
++}
++
++fn square_outline(b: &mut HudBatch, a: &HudAtlas, [x, y, w, h]: [f32; 4], t: f32, color: u32) {
++    b.fill_quad(a, [[x, y], [x + w, y], [x + w, y + t], [x, y + t]], color);
++    b.fill_quad(a, [[x, y + h - t], [x + w, y + h - t], [x + w, y + h], [x, y + h]], color);
++    b.fill_quad(a, [[x, y], [x + t, y], [x + t, y + h], [x, y + h]], color);
++    b.fill_quad(a, [[x + w - t, y], [x + w, y], [x + w, y + h], [x + w - t, y + h]], color);
++}
++
+ /// How far the mining disc reaches inside a marker of `radius`, by progress.
+ fn mining_radius(radius: f32, progress: f32) -> f32 {
+     if progress.is_finite() {
+diff --git a/crates/horizon-client-render/src/touch/layout.rs b/crates/horizon-client-render/src/touch/layout.rs
+index e57f2d8..c496cc6 100644
+--- a/crates/horizon-client-render/src/touch/layout.rs
++++ b/crates/horizon-client-render/src/touch/layout.rs
+@@ -58,13 +58,14 @@ pub enum Control {
+     Perspective,
+     Offhand,
+     Shield,
++    Keyboard,
+ }
+ 
+ /// How many built-in controls a layout row holds.
+ pub const CONTROLS: usize = Control::ALL.len();
+ 
+ impl Control {
+-    pub const ALL: [Self; 14] = [
++    pub const ALL: [Self; 15] = [
+         Self::Move,
+         Self::Sprint,
+         Self::Jump,
+@@ -79,6 +80,7 @@ impl Control {
+         Self::Perspective,
+         Self::Offhand,
+         Self::Shield,
++        Self::Keyboard,
+     ];
+ 
+     /// The name the layout editor shows.
+@@ -98,16 +100,45 @@ impl Control {
+             Self::Perspective => "Camera perspective (F5)",
+             Self::Offhand => "Swap hands",
+             Self::Shield => "Raise shield",
++            Self::Keyboard => "System keyboard",
++        }
++    }
++
++    /// The control the NCLR launcher's `keymap.json` id moves, if it maps to
++    /// one of the built-in touch controls. The four movement ids share the
++    /// joystick: the launcher draws them as one pad, the game has one stick.
++    fn from_launcher_id(id: &str) -> Option<Self> {
++        match id {
++            "move" | "forward" | "back" | "left" | "right" => Some(Self::Move),
++            "sprint" => Some(Self::Sprint),
++            "jump" => Some(Self::Jump),
++            "sneak" => Some(Self::Sneak),
++            "attack" => Some(Self::Attack),
++            "use" => Some(Self::Use),
++            "inventory" => Some(Self::Inventory),
++            "chat" => Some(Self::Chat),
++            "pause" => Some(Self::Pause),
++            "settings" => Some(Self::Settings),
++            "debug" => Some(Self::Debug),
++            "perspective" => Some(Self::Perspective),
++            "offhand" => Some(Self::Offhand),
++            "shield" => Some(Self::Shield),
++            "keyboard" => Some(Self::Keyboard),
++            _ => None,
+         }
+     }
+ }
+ 
+-/// Where one control sits: its centre (0..1 of the surface), its size (a
+-/// fraction of the surface height) and its opacity.
++/// Where one control sits: its centre (0..1 of the surface), its height
++/// (a fraction of the surface height), its width in the same height units,
++/// and its opacity. A width of zero means a square control, so layouts saved
++/// before independent width was supported keep their original shape.
+ #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+ pub struct Placement {
+     pub center: [f32; 2],
+     pub size: f32,
++    #[serde(default)]
++    pub width: f32,
+     pub opacity: f32,
+ }
+ 
+@@ -116,14 +147,25 @@ impl Placement {
+         Self {
+             center: [x, y],
+             size,
++            width: size,
+             opacity: 0.65,
+         }
+     }
+ 
+-    /// The square control as `[x, y, w, h]` in normalized surface coordinates,
+-    /// for a surface `aspect` (width / height) wide.
++    /// Width as a fraction of the surface height. Older layouts have no width
++    /// field, so they remain square.
++    pub fn effective_width(self) -> f32 {
++        if self.width.is_finite() && self.width > 0.0 {
++            self.width
++        } else {
++            self.size
++        }
++    }
++
++    /// The control as `[x, y, w, h]` in normalized surface coordinates, for a
++    /// surface `aspect` (width / height) wide.
+     pub fn rect(self, aspect: f32) -> [f32; 4] {
+-        let w = self.size / aspect.max(0.1);
++        let w = self.effective_width() / aspect.max(0.1);
+         [
+             self.center[0] - w / 2.0,
+             self.center[1] - self.size / 2.0,
+@@ -135,6 +177,11 @@ impl Placement {
+     /// Brings a value read from disk back on screen and into range.
+     pub fn sanitize(&mut self) {
+         self.size = finite_or(self.size, 0.15).clamp(0.045, 0.45);
++        self.width = if self.width.is_finite() && self.width > 0.0 {
++            self.width.clamp(0.045, 1.0)
++        } else {
++            self.size
++        };
+         self.opacity = finite_or(self.opacity, 0.65).clamp(0.0, 1.0);
+         for c in &mut self.center {
+             *c = finite_or(*c, 0.5).clamp(0.025, 0.975);
+@@ -147,6 +194,32 @@ pub const FOLLOW_SCHEME: u8 = 0;
+ pub const SHOWN: u8 = 1;
+ pub const HIDDEN: u8 = 2;
+ 
++#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
++pub struct ExtraButton {
++    pub label: String,
++    pub placement: Placement,
++    pub toggle: bool,
++    #[serde(default)]
++    pub swipe_through: bool,
++}
++
++/// A key button on the inventory or pause menu. Menu buttons are taps; the
++/// keyboard label toggles the system keyboard and other labels deliver their
++/// key once.
++#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
++pub struct MenuButton {
++    pub screen: u8,
++    pub label: String,
++    pub placement: Placement,
++}
++
++fn launcher_key(label: &str) -> bool {
++    let bytes = label.as_bytes();
++    (bytes.len() == 1 && bytes[0].is_ascii_alphanumeric())
++        || matches!(label, "Esc" | "Tab" | "Shift" | "Ctrl" | "Space" | "F1" | "F3" | "F5"
++            | "MouseLeft" | "MouseRight" | "MouseMiddle")
++}
++
+ /// The player's touch layout, saved as JSON. Missing fields take their
+ /// defaults, so later options can be added without resetting a saved file.
+ #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+@@ -170,6 +243,27 @@ pub struct Settings {
+     pub layouts: [[Placement; CONTROLS]; 3],
+     /// Camera turn speed for look drags; scales both axes.
+     pub sensitivity: f32,
++    /// Joystick centre dead zone (0.05..0.35), as a fraction of its radius.
++    pub joystick_deadzone: f32,
++    /// Button look: 0 disc, 1 square outline, 2 minimal filled disc.
++    pub button_style: u8,
++    /// Use short symbol labels instead of key names.
++    pub icon_labels: bool,
++    /// Touch buttons that keep their pressed state after lifting.
++    #[serde(default)]
++    pub toggle_buttons: Vec<usize>,
++    /// Touch buttons whose drag gestures continue to camera look.
++    #[serde(default)]
++    pub swipe_buttons: Vec<usize>,
++    #[serde(default)]
++    pub launcher_trigger_modes: bool,
++    #[serde(default)]
++    pub extra_buttons: Vec<ExtraButton>,
++    #[serde(default)]
++    pub menu_buttons: Vec<MenuButton>,
++    pub menu_escape: [Placement; 2],
++    /// The keyboard toggle shown beside the back button in every menu.
++    pub menu_keyboard: [Placement; 2],
+     /// Extra scale on the yaw (left and right) turn.
+     pub sensitivity_horizontal: f32,
+     /// Extra scale on the pitch (up and down) turn.
+@@ -214,6 +308,7 @@ impl Default for Settings {
+             Placement::new(0.58, 0.055, 0.075), // Perspective
+             Placement::new(0.80, 0.96, 0.075),  // Offhand
+             Placement::new(0.92, 0.36, 0.12),   // Shield
++            Placement::new(0.66, 0.12, 0.075),  // Keyboard
+         ];
+         let mut layouts = [row; 3];
+         // The D-pad sits where the joystick does; sneak becomes its centre.
+@@ -231,6 +326,16 @@ impl Default for Settings {
+             button_visibility: [FOLLOW_SCHEME; CONTROLS],
+             layouts,
+             sensitivity: 1.0,
++            joystick_deadzone: 0.16,
++            button_style: 0,
++            icon_labels: false,
++            toggle_buttons: Vec::new(),
++            swipe_buttons: Vec::new(),
++            launcher_trigger_modes: false,
++            extra_buttons: Vec::new(),
++            menu_buttons: Vec::new(),
++            menu_escape: [Placement { center: [0.057, 0.066], size: 0.092, width: 0.2024, opacity: 1.0 }; 2],
++            menu_keyboard: [Placement { center: [0.18, 0.066], size: 0.092, width: 0.2024, opacity: 1.0 }; 2],
+             sensitivity_horizontal: 1.0,
+             sensitivity_vertical: 1.0,
+             sprint_toggle: false,
+@@ -264,6 +369,249 @@ impl Settings {
+         std::fs::rename(temp, path)
+     }
+ 
++    /// Applies the NCLR launcher's `keymap.json` (`buttonSize` and `layout`)
++    /// to the built-in controls. New ids the launcher adds stay in the file;
++    /// this game version has no extra touch controls to bind them to.
++    pub fn apply_launcher_keymap(&mut self, path: &Path) {
++        let Ok(bytes) = std::fs::read(path) else {
++            return;
++        };
++        let Ok(json) = serde_json::from_slice::<serde_json::Value>(&bytes) else {
++            return;
++        };
++        if let Some(scale) = json.get("buttonSize").and_then(|v| v.as_f64()) {
++            self.button_scale = (scale as f32).clamp(0.5, 2.5);
++        }
++        let opacity = json
++            .get("opacity")
++            .and_then(|v| v.as_f64())
++            .map(|v| (v as f32).clamp(0.0, 1.0))
++            .unwrap_or(0.65);
++        if let Some(mode) = json.get("touchMode").and_then(|v| v.as_str()) {
++            self.mode = match mode {
++                "tap" => Mode::Tap,
++                "dpad" => Mode::Dpad,
++                _ => Mode::Crosshair,
++            };
++        }
++        if let Some(dynamic) = json.get("dynamicJoystick").and_then(|v| v.as_bool()) {
++            self.dynamic_joystick = dynamic;
++        }
++        if let Some(left) = json.get("leftHanded").and_then(|v| v.as_bool()) {
++            self.left_handed = left;
++        }
++        if let Some(sprint) = json.get("joystickSprint").and_then(|v| v.as_bool()) {
++            self.sprint_with_joystick = sprint;
++        }
++        if let Some(sensitivity) = json.get("sensitivity").and_then(|v| v.as_f64()) {
++            self.sensitivity = (sensitivity as f32).clamp(0.5, 2.0);
++        }
++        if let Some(deadzone) = json.get("joystickDeadzone").and_then(|v| v.as_f64()) {
++            self.joystick_deadzone = (deadzone as f32).clamp(0.05, 0.35);
++        }
++        if let Some(swap) = json.get("swapJumpSneak").and_then(|v| v.as_bool()) {
++            self.swap_jump_sneak = swap;
++        }
++        if let Some(button) = json.get("sprintButton").and_then(|v| v.as_bool()) {
++            self.sprint_button = button;
++        }
++        if let Some(toggle) = json.get("sprintToggle").and_then(|v| v.as_bool()) {
++            self.sprint_toggle = toggle;
++        }
++        if let Some(style) = json.get("buttonStyle").and_then(|v| v.as_u64()) {
++            self.button_style = (style as u8).min(2);
++        }
++        if let Some(icons) = json.get("iconLabels").and_then(|v| v.as_bool()) {
++            self.icon_labels = icons;
++        }
++        if let Some(modes) = json.get("triggerModes").and_then(|v| v.as_object()) {
++            self.launcher_trigger_modes = true;
++            self.sprint_toggle = false;
++            self.toggle_buttons = modes.iter().filter_map(|(id, mode)| {
++                let control = Control::from_launcher_id(id)?;
++                // Attack, use and shield are hold-to-act in Minecraft. Letting a
++                // launcher keymap latch them made one tap keep mining forever
++                // ("the block breaking never stops"), so they stay momentary.
++                let momentary = matches!(
++                    control,
++                    Control::Attack | Control::Use | Control::Shield
++                );
++                (control != Control::Move && !momentary && mode.as_str() == Some("toggle"))
++                    .then_some(control as usize)
++            }).collect();
++        }
++        let swipe_ids: std::collections::HashSet<&str> = json
++            .get("swipeThrough")
++            .and_then(|v| v.as_array())
++            .map(|items| items.iter().filter_map(|v| v.as_str()).collect())
++            .unwrap_or_default();
++        self.swipe_buttons = swipe_ids
++            .iter()
++            .filter_map(|id| Control::from_launcher_id(id))
++            .filter(|control| !matches!(control, Control::Move | Control::Keyboard))
++            .map(|control| control as usize)
++            .collect();
++        self.menu_buttons.clear();
++        if let Some(items) = json.get("menuKeys").and_then(|v| v.as_array()) {
++            let layout = json.get("layout").and_then(|v| v.as_object());
++            for item in items {
++                let Some(item) = item.as_object() else {
++                    continue;
++                };
++                let Some(id) = item.get("id").and_then(|v| v.as_str()) else {
++                    continue;
++                };
++                let screen = match item.get("screen").and_then(|v| v.as_str()) {
++                    Some("inventory") => 0,
++                    Some("pause") => 1,
++                    _ => continue,
++                };
++                let Some(label) = item.get("label").and_then(|v| v.as_str()) else {
++                    continue;
++                };
++                let position = layout
++                    .and_then(|layout| layout.get(id))
++                    .and_then(|v| v.as_object())
++                    .or(Some(item));
++                let Some(position) = position else {
++                    continue;
++                };
++                let x = position.get("x").and_then(|v| v.as_f64()).unwrap_or(0.5) as f32;
++                let y = position.get("y").and_then(|v| v.as_f64()).unwrap_or(0.3) as f32;
++                let size = position.get("size").and_then(|v| v.as_f64()).unwrap_or(0.12) as f32;
++                let width = position.get("width").and_then(|v| v.as_f64()).unwrap_or(size as f64) as f32;
++                let mut placement = Placement { center: [x, y], size, width, opacity };
++                placement.sanitize();
++                self.menu_buttons.push(MenuButton {
++                    screen,
++                    label: label.to_owned(),
++                    placement,
++                });
++            }
++        }
++        let Some(layout) = json.get("layout").and_then(|v| v.as_object()) else {
++            return;
++        };
++        let joystick = layout.contains_key("move");
++        let deleted = json.get("deletedKeys").and_then(|v| v.as_array());
++        let deleted_key = |id: &str| deleted.is_some_and(|keys| keys.iter().any(|key| key.as_str() == Some(id)));
++        self.extra_buttons.clear();
++        for (id, value) in layout {
++            if id.starts_with("menu.") {
++                continue;
++            }
++            if let Some(index) = match id.as_str() {
++                "inventoryEscape" => Some(0),
++                "pauseEscape" => Some(1),
++                _ => None,
++            } {
++                if let Some(value) = value.as_object() {
++                    let mut placement = self.menu_escape[index];
++                    for (axis, key) in ["x", "y"].into_iter().enumerate() {
++                        if let Some(v) = value.get(key).and_then(|v| v.as_f64()) {
++                            placement.center[axis] = v as f32;
++                        }
++                    }
++                    if let Some(v) = value.get("size").and_then(|v| v.as_f64()) {
++                        placement.size = v as f32;
++                    }
++                    if let Some(v) = value.get("width").and_then(|v| v.as_f64()) {
++                        placement.width = v as f32;
++                    } else if let Some(v) = value.get("size").and_then(|v| v.as_f64()) {
++                        // Old menu layouts were wide by 2.2; preserve that shape.
++                        placement.width = (v as f32) * 2.2;
++                    }
++                    placement.sanitize();
++                    self.menu_escape[index] = placement;
++                }
++                continue;
++            }
++            if let Some(index) = match id.as_str() {
++                "inventoryKeyboard" => Some(0),
++                "pauseKeyboard" => Some(1),
++                _ => None,
++            } {
++                if let Some(value) = value.as_object() {
++                    let mut placement = self.menu_keyboard[index];
++                    for (axis, key) in ["x", "y"].into_iter().enumerate() {
++                        if let Some(v) = value.get(key).and_then(|v| v.as_f64()) {
++                            placement.center[axis] = v as f32;
++                        }
++                    }
++                    if let Some(v) = value.get("size").and_then(|v| v.as_f64()) {
++                        placement.size = v as f32;
++                    }
++                    if let Some(v) = value.get("width").and_then(|v| v.as_f64()) {
++                        placement.width = v as f32;
++                    } else if let Some(v) = value.get("size").and_then(|v| v.as_f64()) {
++                        placement.width = (v as f32) * 2.2;
++                    }
++                    placement.sanitize();
++                    self.menu_keyboard[index] = placement;
++                }
++                continue;
++            }
++            if deleted_key(id) {
++                continue;
++            }
++            if joystick && matches!(id.as_str(), "forward" | "back" | "left" | "right") {
++                continue;
++            }
++            let control = Control::from_launcher_id(id);
++            let Some(value) = value.as_object() else {
++                continue;
++            };
++            let x = value.get("x").and_then(|v| v.as_f64()).unwrap_or(0.5) as f32;
++            let y = value.get("y").and_then(|v| v.as_f64()).unwrap_or(0.5) as f32;
++            let size = value.get("size").and_then(|v| v.as_f64()).unwrap_or(0.12) as f32;
++            let width = value.get("width").and_then(|v| v.as_f64()).unwrap_or(size as f64) as f32;
++            let placement = Placement {
++                center: [x, y],
++                size,
++                width,
++                opacity,
++            };
++            if let Some(control) = control {
++                for row in &mut self.layouts {
++                    row[control as usize] = placement;
++                }
++                self.button_visibility[control as usize] = SHOWN;
++            } else if self.extra_buttons.len() < 48 {
++                let hidden = json.get("hidden").and_then(|v| v.as_array())
++                    .is_some_and(|ids| ids.iter().any(|v| v.as_str() == Some(id.as_str())));
++                let label = json.get("bindings").and_then(|v| v.get(id)).and_then(|v| v.as_str())
++                    .unwrap_or(id.as_str());
++                if !hidden && launcher_key(label) && !self.extra_buttons.iter().any(|p| p.label == label) {
++                    let mut placement = placement;
++                    placement.sanitize();
++                    let toggle = json.get("triggerModes").and_then(|v| v.get(id)).and_then(|v| v.as_str())
++                        == Some("toggle");
++                    self.extra_buttons.push(ExtraButton {
++                        label: label.to_owned(),
++                        placement,
++                        toggle,
++                        swipe_through: swipe_ids.contains(id.as_str()),
++                    });
++                }
++            }
++        }
++        if let Some(deleted) = deleted {
++            for id in deleted.iter().filter_map(|v| v.as_str()) {
++                if let Some(control) = Control::from_launcher_id(id) {
++                    self.button_visibility[control as usize] = HIDDEN;
++                }
++            }
++        }
++        if let Some(hidden) = json.get("hidden").and_then(|v| v.as_array()) {
++            for id in hidden.iter().filter_map(|v| v.as_str()) {
++                if let Some(control) = Control::from_launcher_id(id) {
++                    self.button_visibility[control as usize] = HIDDEN;
++                }
++            }
++        }
++        self.sanitize();
++    }
++
+     pub fn sanitize(&mut self) {
+         // Only the D-pad has a split variant (see `Mode::SCHEMES`).
+         if self.mode != Mode::Dpad {
+@@ -284,7 +632,9 @@ impl Settings {
+         ] {
+             *v = finite_or(*v, 1.0).clamp(0.1, 3.0);
+         }
+-        self.button_scale = finite_or(self.button_scale, 1.0).clamp(0.5, 2.0);
++        self.joystick_deadzone = finite_or(self.joystick_deadzone, 0.16).clamp(0.05, 0.35);
++        self.button_style = self.button_style.min(2);
++        self.button_scale = finite_or(self.button_scale, 1.0).clamp(0.5, 2.5);
+         self.circle_size = finite_or(self.circle_size, 32.0).clamp(16.0, 64.0);
+         self.dynamic_area_x = finite_or(self.dynamic_area_x, 0.25).clamp(0.0, 1.0);
+         self.dynamic_area_y = finite_or(self.dynamic_area_y, 1.0).clamp(0.0, 1.0);
+@@ -312,6 +662,26 @@ impl Settings {
+         }
+     }
+ 
++    /// Shared bounds, in GUI units, for drawing and tapping the menu back button.
++    pub fn menu_escape_rect(&self, inventory: bool, width: f32, height: f32) -> [f32; 4] {
++        let placement = self.menu_escape[if inventory { 0 } else { 1 }];
++        let h = (placement.size * height).min(height);
++        let w = (placement.effective_width() * height).min(width);
++        let [x, y] = placement.center;
++        [(x * width - w / 2.0).clamp(0.0, (width - w).max(0.0)),
++         (y * height - h / 2.0).clamp(0.0, (height - h).max(0.0)), w, h]
++    }
++
++    /// Shared bounds for the keyboard toggle in a menu.
++    pub fn menu_keyboard_rect(&self, inventory: bool, width: f32, height: f32) -> [f32; 4] {
++        let placement = self.menu_keyboard[if inventory { 0 } else { 1 }];
++        let h = (placement.size * height).min(height);
++        let w = (placement.effective_width() * height).min(width);
++        let [x, y] = placement.center;
++        [(x * width - w / 2.0).clamp(0.0, (width - w).max(0.0)),
++         (y * height - h / 2.0).clamp(0.0, (height - h).max(0.0)), w, h]
++    }
++
+     /// The layout slot a control is drawn in (jump and sneak may trade places).
+     pub fn slot(&self, c: Control) -> usize {
+         let swap = self.mode == Mode::Dpad && self.swap_jump_sneak;
+@@ -399,6 +769,26 @@ mod tests {
+         assert_eq!(read, s);
+     }
+ 
++    #[test]
++    fn menu_keyboard_positions_are_edited_per_screen() {
++        let file = temp_file("menu-keyboard");
++        std::fs::write(
++            &file,
++            br#"{"layout":{"inventoryKeyboard":{"x":0.25,"y":0.1,"size":0.08,"width":0.3},"pauseKeyboard":{"x":0.7,"y":0.2,"size":0.1}}}"#,
++        )
++        .unwrap();
++        let mut s = Settings::default();
++        s.apply_launcher_keymap(&file);
++        std::fs::remove_file(&file).unwrap();
++        assert_eq!(s.menu_keyboard[0].center, [0.25, 0.1]);
++        assert!((s.menu_keyboard[0].width - 0.3).abs() < 0.0001);
++        assert_eq!(s.menu_keyboard[1].center, [0.7, 0.2]);
++        assert!((s.menu_keyboard[1].width - 0.22).abs() < 0.0001);
++        let [x, y, w, h] = s.menu_keyboard_rect(true, 1600.0, 900.0);
++        assert!((x + w / 2.0 - 400.0).abs() < 0.1);
++        assert!((y + h / 2.0 - 90.0).abs() < 0.1);
++    }
++
+     #[test]
+     fn missing_bad_or_partial_files_fall_back_to_defaults() {
+         assert_eq!(Settings::load(&temp_file("absent")), Settings::default());
+@@ -424,6 +814,7 @@ mod tests {
+         s.layouts[0][0] = Placement {
+             center: [f32::NAN, 7.0],
+             size: 0.0,
++            width: 0.0,
+             opacity: f32::INFINITY,
+         };
+         s.sanitize();
+@@ -475,7 +866,7 @@ mod tests {
+         );
+         s.button_scale = 9.0;
+         s.sanitize();
+-        assert_eq!(s.button_scale, 2.0);
++        assert_eq!(s.button_scale, 2.5);
+     }
+ 
+     #[test]
+diff --git a/crates/horizon-client-render/src/touch/tests/gestures.rs b/crates/horizon-client-render/src/touch/tests/gestures.rs
+index 54d97b7..a0a4edd 100644
+--- a/crates/horizon-client-render/src/touch/tests/gestures.rs
++++ b/crates/horizon-client-render/src/touch/tests/gestures.rs
+@@ -189,15 +189,17 @@ fn a_tap_aims_where_it_lands_and_a_drag_only_turns() {
+ }
+ 
+ #[test]
+-fn the_attack_button_can_turn_the_camera_while_mining() {
+-    for enabled in [true, false] {
++fn the_attack_button_turns_the_camera_only_when_swipe_through_is_on() {
++    for swipe_through in [true, false] {
+         let mut t = TouchControls::default();
+-        t.settings.attack_button_look = enabled;
++        if swipe_through {
++            t.settings.swipe_buttons.push(Control::Attack as usize);
++        }
+         let start = t.placement(Control::Attack).center;
+         t.update(1, start, true, false);
+         assert_eq!(t.poll_state().triggers[1], 1.0);
+         let end = [start[0] - 0.2, start[1] - 0.1];
+-        assert_eq!(t.update(1, end, false, false) != [0.0; 2], enabled);
++        assert_eq!(t.update(1, end, false, false) != [0.0; 2], swipe_through);
+         assert_eq!(t.poll_state().triggers[1], 1.0);
+         t.update(1, end, false, true);
+         assert_eq!(t.poll_state().triggers[1], 0.0);
+diff --git a/crates/horizon-client/Cargo.toml b/crates/horizon-client/Cargo.toml
+index 7b7a557..8b097d7 100644
+--- a/crates/horizon-client/Cargo.toml
++++ b/crates/horizon-client/Cargo.toml
+@@ -60,7 +60,7 @@ horizon-narrator = { path = "../horizon-narrator" }
+ # Their runtime is the `mods` feature.
+ horizon-mod-package = { path = "../horizon-mod-package", default-features = false, features = ["index", "runtime-process"] }
+ wgpu = { version = "30.0.1", default-features = false, features = ["std", "parking_lot", "vulkan", "metal", "wgsl", "naga-ir"] }
+-winit = "0.30.13"
++winit = { version = "0.30.13", default-features = false, features = ["rwh_06"] }
+ pollster = "0.4"
+ bytemuck = { version = "1.24", features = ["derive"] }
+ glam = "0.30"
+@@ -120,7 +120,10 @@ objc2 = "0.6"
+ objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSApplication", "NSResponder", "NSWindow", "NSScreen"] }
+ objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSArray", "NSString"] }
+ 
+-[target.'cfg(not(target_os = "macos"))'.dependencies]
++[target.'cfg(any(target_os = "linux", target_os = "freebsd", target_os = "openbsd", target_os = "netbsd", target_os = "dragonfly"))'.dependencies]
++winit = { version = "0.30.13", default-features = false, features = ["rwh_06", "x11", "wayland", "wayland-dlopen", "wayland-csd-adwaita"] }
++
++[target.'cfg(all(not(target_os = "macos"), not(target_os = "ios")))'.dependencies]
+ # OpenGL (WGL on Windows, EGL on Linux), the last fallback, for GPUs with no Vulkan or
+ # DirectX 12 driver (`graphicsApi`, graphics.rs).
+ wgpu = { version = "30.0.1", default-features = false, features = ["gles"] }
+diff --git a/crates/horizon-client/src/entry.rs b/crates/horizon-client/src/entry.rs
+index 78cfdee..b20da24 100644
+--- a/crates/horizon-client/src/entry.rs
++++ b/crates/horizon-client/src/entry.rs
+@@ -3,6 +3,9 @@
+ mod horizon_look;
+ use crate::{crash, game, logging};
+ use horizon_mod_package::selection::{Argument, LaunchArguments};
++use std::path::PathBuf;
++#[cfg(target_os = "ios")]
++use std::sync::atomic::{AtomicBool, Ordering};
+ pub(crate) mod dedicated_arguments;
+ pub(crate) mod runtime_environment;
+ 
+@@ -24,6 +27,7 @@ impl Startup {
+ /// and resource marker metadata only: no logging, account loading, mods or worker threads.
+ /// Account IO, cwd changes and command registration remain in Options::read, after leases.
+ pub fn prepare() -> Startup {
++    #[cfg(not(target_os = "ios"))]
+     horizon_mod_package::holder::enter();
+     let result: crate::Result<_> = (|| {
+         let mut command = std::process::Command::new(std::env::current_exe()?);
+@@ -39,7 +43,10 @@ pub fn prepare() -> Startup {
+     let Some(options) = options else {
+         std::process::exit(0);
+     };
++    #[cfg(not(target_os = "ios"))]
+     let capture = horizon_mod_package::holder::acquire(&launch);
++    #[cfg(target_os = "ios")]
++    let capture = None;
+     Startup {
+         launch,
+         options,
+@@ -47,6 +54,107 @@ pub fn prepare() -> Startup {
+     }
+ }
+ 
++#[cfg(target_os = "ios")]
++static IOS_MOTION: std::sync::Mutex<[f64; 2]> = std::sync::Mutex::new([0.0; 2]);
++
++#[cfg(target_os = "ios")]
++static IOS_HARDWARE_INPUT: AtomicBool = AtomicBool::new(false);
++
++#[cfg(target_os = "ios")]
++static IOS_HARDWARE_MOUSE: AtomicBool = AtomicBool::new(false);
++
++#[cfg(target_os = "ios")]
++pub fn add_ios_motion(x: f64, y: f64) {
++    if !x.is_finite() || !y.is_finite() {
++        return;
++    }
++    if let Ok(mut motion) = IOS_MOTION.lock() {
++        motion[0] = (motion[0] + x).clamp(-180.0, 180.0);
++        motion[1] = (motion[1] + y).clamp(-180.0, 180.0);
++    }
++}
++
++#[cfg(target_os = "ios")]
++pub(crate) fn take_ios_motion() -> [f64; 2] {
++    IOS_MOTION.lock().map_or([0.0; 2], |mut motion| std::mem::take(&mut *motion))
++}
++
++#[cfg(target_os = "ios")]
++pub fn set_ios_hardware_input(attached: bool, mouse: bool) {
++    IOS_HARDWARE_INPUT.store(attached, Ordering::SeqCst);
++    IOS_HARDWARE_MOUSE.store(attached && mouse, Ordering::SeqCst);
++}
++
++#[cfg(target_os = "ios")]
++pub(crate) fn ios_hardware_input() -> bool {
++    IOS_HARDWARE_INPUT.load(Ordering::SeqCst)
++}
++
++#[cfg(target_os = "ios")]
++pub(crate) fn ios_hardware_mouse() -> bool {
++    IOS_HARDWARE_MOUSE.load(Ordering::SeqCst)
++}
++
++#[cfg(target_os = "ios")]
++static IOS_POINTER_HIDDEN: AtomicBool = AtomicBool::new(false);
++
++/// Whether the game currently holds the pointer (playing) and the shell
++/// should hide the system cursor. Menus release it so their cursor returns.
++#[cfg(target_os = "ios")]
++pub fn set_ios_pointer_hidden(hidden: bool) {
++    IOS_POINTER_HIDDEN.store(hidden, Ordering::SeqCst);
++}
++
++#[cfg(target_os = "ios")]
++pub fn ios_pointer_hidden() -> bool {
++    IOS_POINTER_HIDDEN.load(Ordering::SeqCst)
++}
++
++/// The shell's virtual-mouse drag is active: one finger is turning the view,
++/// so the touch layer must leave that finger's look to the drag instead of
++/// turning the camera a second time.
++#[cfg(target_os = "ios")]
++static IOS_VIRTUAL_MOUSE: AtomicBool = AtomicBool::new(false);
++
++#[cfg(target_os = "ios")]
++pub fn set_ios_virtual_mouse(active: bool) {
++    IOS_VIRTUAL_MOUSE.store(active, Ordering::SeqCst);
++}
++
++#[cfg(target_os = "ios")]
++pub fn ios_virtual_mouse() -> bool {
++    IOS_VIRTUAL_MOUSE.load(Ordering::SeqCst)
++}
++
++#[cfg(not(target_os = "ios"))]
++pub fn ios_virtual_mouse() -> bool {
++    false
++}
++
++/// iOS startup: the app has no command line, so the shell supplies the resource
++/// directory and the writable game directory. The synthetic command line is
++/// accepted by the same parser the desktop executable uses.
++pub fn prepare_ios(resources: PathBuf, game_dir: PathBuf) -> Result<Startup, String> {
++    let exe = std::env::current_exe().map_err(|error| error.to_string())?;
++    let mut command = std::process::Command::new(exe);
++    command
++        .arg("--resources")
++        .arg(resources)
++        .arg("--game-dir")
++        .arg(game_dir)
++        .arg("--no-pause");
++    let launch =
++        LaunchArguments::for_command(&command).map_err(|error| error.to_string())?;
++    let options = game::Options::validate(launch.clone())
++        .map_err(|error| error.to_string())?
++        .ok_or_else(|| "iOS startup cannot use --help".to_owned())?;
++    Ok(Startup {
++        launch,
++        options,
++        _capture: None,
++    })
++}
++
+ /// Refuse startup if any merged copy could not be installed, before loading any mod.
+ /// Cells cannot roll back: each copy merges all requesting rows, so stopping the whole
+ /// start is how we ensure none of a refused mod's rows run.
+diff --git a/crates/horizon-client/src/game.rs b/crates/horizon-client/src/game.rs
+index 55bd735..4063cd0 100644
+--- a/crates/horizon-client/src/game.rs
++++ b/crates/horizon-client/src/game.rs
+@@ -1113,6 +1113,10 @@ struct Game<'a> {
+     focus_after_run: Option<bool>,
+     /// Whether the window currently accepts input method events.
+     ime_allowed: bool,
++    /// The keyboard button hid the keyboard without leaving the text field.
++    ime_hidden: bool,
++    /// A text field was focused at the previous IME check.
++    ime_focus_was_active: bool,
+     /// The candidate window's area last given to the window, in pixels.
+     ime_area: Option<[i32; 4]>,
+     /// When the window lost focus, while it is still without
+@@ -1189,6 +1193,15 @@ struct Game<'a> {
+     last_input: Instant,
+     /// Controllers (Horizon's own).
+     pad: pad::Pads,
++    /// On-screen controls for a touch screen (iOS).
++    touch: horizon_client_render::touch::TouchControls,
++    /// The touch attack trigger was down at the last frame.
++    touch_attack_down: bool,
++    /// A keyboard or mouse is attached; the touch mapping stays hidden.
++    ios_hardware_input: bool,
++    #[cfg(target_os = "ios")]
++    ios_hardware_mouse: bool,
++    menu_escape_touch: Option<u64>,
+     frames: u64,
+     /// The glint clock and options, read once per frame (game/interface/item_draw.rs).
+     glint_frame: horizon_client::item_render::GlintFrame,
+@@ -4823,6 +4836,10 @@ impl Game<'_> {
+         self.frame_graph
+             .draw(self.settings.horizon.overlay, &mut batch, &self.gui.atlas);
+         self.draw_pad_over_hud(&mut batch);
++        self.touch.viewport(batch.width as u32, batch.height as u32);
++        if !self.hardware_input_attached() {
++            self.touch.draw_keyboard_overlay(&mut batch, &self.gui.atlas);
++        }
+         batch
+     }
+     fn hud_layers(&mut self, size: [u32; 2]) -> HudBatch {
+@@ -5306,6 +5323,36 @@ impl Game<'_> {
+         self.draw_studio_bars(&mut batch);
+         if show_hud {
+             self.draw_pad_guide(&mut batch, guide_from);
++            if self.screen == Screen::Playing {
++                self.touch.viewport(batch.width as u32, batch.height as u32);
++                if !self.hardware_input_attached() {
++                    self.touch.draw(&mut batch, &self.gui.atlas);
++                }
++            }
++        }
++        // A visible pointer and back button for touch menus: the finger drags
++        // the cursor, a lift clicks where it sits, and the top-left ESC box
++        // leaves an inventory or pause screen.
++        if self.screen != Screen::Playing {
++            let menu_inventory = matches!(self.screen, Screen::Inventory | Screen::Creative);
++            if !self.hardware_input_attached() {
++                self.touch.draw_menu_escape(&mut batch, &self.gui.atlas, menu_inventory);
++                let menu_screen = match self.screen {
++                    Screen::Inventory | Screen::Creative => Some(0),
++                    Screen::Paused => Some(1),
++                    _ => None,
++                };
++                if let Some(menu_screen) = menu_screen {
++                    self.touch.draw_menu(&mut batch, &self.gui.atlas, menu_screen);
++                }
++            }
++            // A hardware mouse draws the system pointer itself: the game's own
++            // dot only doubles it (and used to sit somewhere else entirely).
++            if !self.hardware_input_attached() {
++                let (x, y) = self.cursor;
++                batch.fill(&self.gui.atlas, x - 3.0, y - 3.0, 6.0, 6.0, rgba(0, 0, 0, 190));
++                batch.fill(&self.gui.atlas, x - 2.0, y - 2.0, 4.0, 4.0, rgba(255, 255, 255, 230));
++            }
+         }
+         batch
+     }
+@@ -10262,6 +10309,35 @@ impl Game<'_> {
+                     horizon_client::spans::time("recover_device", || self.recover_device())?;
+                     self.observe_fullscreen();
+                     self.sync_ime();
++                    #[cfg(target_os = "ios")]
++                    {
++                        let attached = crate::entry::ios_hardware_input();
++                        if attached != self.ios_hardware_input {
++                            self.ios_hardware_input = attached;
++                            if attached {
++                                self.touch.clear();
++                                self.pad.inject_state(Default::default());
++                            }
++                        }
++                        let mouse = crate::entry::ios_hardware_mouse();
++                        if self.ios_hardware_mouse && !mouse {
++                            self.captured = false;
++                        }
++                        self.ios_hardware_mouse = mouse;
++                        if self.ios_hardware_mouse
++                            && self.screen == Screen::Playing
++                            && self.title.is_none()
++                        {
++                            self.captured = true;
++                        }
++                        // The shell hides its system pointer while the game
++                        // holds the pointer, and brings it back for menus.
++                        crate::entry::set_ios_pointer_hidden(
++                            self.captured
++                                && self.screen == Screen::Playing
++                                && self.title.is_none(),
++                        );
++                    }
+                     let now = Instant::now();
+                     horizon_threads::work::tick_start();
+                     let elapsed = now.duration_since(self.previous);
+@@ -10701,6 +10777,8 @@ impl<'a> Game<'a> {
+             unclaimed_modifiers: None,
+             focus_after_run: None,
+             ime_allowed: false,
++            ime_hidden: false,
++            ime_focus_was_active: false,
+             ime_area: None,
+             focus_lost: None,
+             modifiers: winit::keyboard::ModifiersState::empty(),
+@@ -10741,6 +10819,20 @@ impl<'a> Game<'a> {
+             previous: now,
+             last_input: now,
+             pad: Default::default(),
++            touch: {
++                let mut touch = horizon_client_render::touch::TouchControls::default();
++                if let Ok(home) = std::env::var("HORIZON_HOME") {
++                    touch
++                        .settings
++                        .apply_launcher_keymap(&std::path::Path::new(&home).join("keymap.json"));
++                }
++                touch
++            },
++            touch_attack_down: false,
++            ios_hardware_input: false,
++            #[cfg(target_os = "ios")]
++            ios_hardware_mouse: false,
++            menu_escape_touch: None,
+             frames: 0,
+             glint_frame: Default::default(),
+             kept_block_entities: Default::default(),
+diff --git a/crates/horizon-client/src/game/interface/ime.rs b/crates/horizon-client/src/game/interface/ime.rs
+index 22e0915..677fc74 100644
+--- a/crates/horizon-client/src/game/interface/ime.rs
++++ b/crates/horizon-client/src/game/interface/ime.rs
+@@ -46,7 +46,17 @@ impl Game<'_> {
+ 
+     /// Allow the input method only while a text box has focus.
+     pub(super) fn sync_ime(&mut self) {
+-        let want = self.text_field_focused();
++        let focused = self.text_field_focused();
++        if focused && !self.ime_focus_was_active {
++            // Opening a text field must not summon the system keyboard. The
++            // dedicated keyboard button opts in explicitly.
++            self.ime_hidden = true;
++        }
++        self.ime_focus_was_active = focused;
++        if !focused {
++            self.ime_hidden = false;
++        }
++        let want = focused && !self.ime_hidden;
+         if want != self.ime_allowed
+             && let Some(window) = &self.window
+         {
+diff --git a/crates/horizon-client/src/game/interface/pad/mod.rs b/crates/horizon-client/src/game/interface/pad/mod.rs
+index 026382e..9289a31 100644
+--- a/crates/horizon-client/src/game/interface/pad/mod.rs
++++ b/crates/horizon-client/src/game/interface/pad/mod.rs
+@@ -56,6 +56,10 @@ pub(super) struct Pads {
+     devices: hardware::Devices,
+     /// The virtual pad of `horizon-ctl pad`.
+     injected: PadState,
++    /// The virtual pad came from the on-screen touch controls, not a pad.
++    touch_input: bool,
++    /// The sneak press came from the touch settings, which already latch it if requested.
++    touch_sneak: bool,
+     /// The virtual pad was in use at the last poll.
+     virtual_input: bool,
+     /// Buttons a `pad ... tap` releases at the next poll.
+@@ -282,6 +286,11 @@ impl Pads {
+         edges
+     }
+ 
++    /// The on-screen touch controls' state, as the virtual pad's.
++    pub(super) fn inject_state(&mut self, state: PadState) {
++        self.touch_input = state != PadState::default();
++        self.injected = state;
++    }
+     /// A replay's pad button, in place of `pad`'s line.
+     pub(super) fn inject_button(&mut self, button: Button, down: bool) {
+         self.injected.set(button, down);
+@@ -432,6 +441,12 @@ impl Game<'_> {
+         self.ui.options.pad_glyphs = Glyphs::of(&self.settings.controller, self.pad.style);
+         self.ui.options.pad_driving = self.pad.in_use && self.pad_focus_mode();
+         let mut state = hardware.merge(&self.pad.injected);
++        if self.pad.touch_input {
++            // The on-screen controls are not a controller: keep the keyboard
++            // and mouse UI, and its menus, instead of switching to pad mode.
++            self.pad.in_use = false;
++            self.pad.keyboard_took_over = true;
++        }
+         let activity = self.pad.activity.observe(&state, &self.settings.controller);
+         for (i, (stick, deadzone)) in [
+             (&mut state.left, self.settings.controller.move_deadzone),
+@@ -453,7 +468,7 @@ impl Game<'_> {
+         }
+         let threshold = self.settings.controller.trigger_threshold;
+         let edges = self.pad.edges.update(&state, threshold);
+-        if activity && self.pad_focused() {
++        if activity && self.pad_focused() && !self.pad.touch_input {
+             self.last_input = Instant::now();
+             self.pad.in_use = true;
+             self.pad.keyboard_took_over = false;
+@@ -667,6 +682,28 @@ impl Game<'_> {
+                 }
+                 Ok(())
+             }
++            Route::Sneak
++                if (down && self.pad.touch_input && self.pad.injected.held(Button::RightStick))
++                    || (!down && self.pad.touch_sneak) =>
++            {
++                self.pad.touch_sneak = down;
++                let screen_open = self.screen != Screen::Playing || self.title.is_some();
++                let action = if down {
++                    horizon_client_input::keymapping::KeyAction::Press
++                } else {
++                    horizon_client_input::keymapping::KeyAction::Release
++                };
++                self.toggles.key(SNEAK, action, screen_open, false);
++                self.sync_toggle(SNEAK);
++                if down && self.keys.held(Action::Sneak) {
++                    self.keys.press(KeyCode::ShiftLeft, Source::Pad);
++                    self.keys.release(&KeyCode::ShiftLeft, Source::Keyboard);
++                }
++                if down {
++                    self.key_pressed(KeyCode::ShiftLeft, KeyCode::ShiftLeft)?;
++                }
++                Ok(())
++            }
+             Route::Sneak
+                 if self.settings.controller.toggle_sneak && !self.settings.toggle_crouch =>
+             {
+diff --git a/crates/horizon-client/src/game/interface/pointer_capture.rs b/crates/horizon-client/src/game/interface/pointer_capture.rs
+index 16664ff..6e5ecd6 100644
+--- a/crates/horizon-client/src/game/interface/pointer_capture.rs
++++ b/crates/horizon-client/src/game/interface/pointer_capture.rs
+@@ -7,6 +7,36 @@ fn studio_suppresses_focus_pause(replay_active: bool, freecam_active: bool) -> b
+ }
+ 
+ impl Game<'_> {
++    /// Whether the iOS shell reports a hardware keyboard or mouse.
++    pub(super) fn hardware_input_attached(&self) -> bool {
++        self.ios_hardware_input
++    }
++
++    /// Whether a GUI owns touches: a screen, the title, a dialog, the sign
++    /// editor or a server prompt. Only a bare world uses the on-screen
++    /// controls; everywhere else a finger has to click like a mouse, or the
++    /// overlay's buttons cannot be pressed.
++    pub(super) fn gui_takes_touch(&self) -> bool {
++        self.screen != Screen::Playing
++            || self.title.is_some()
++            || self.sign_edit.is_some()
++            || self.remote_loading()
++            || self.dialog_open()
++            || self.command_prompt.is_some()
++            || self.link_prompt.is_some()
++            || self.code_of_conduct.is_some()
++            || self.book.is_some()
++    }
++
++    /// The persistent on-screen keyboard button, in the frame's GUI pixels.
++    /// Its saved `keyboard` placement comes from the launcher's touch editor.
++    pub(crate) fn keyboard_button_rect(&self, width: f32, height: f32) -> Option<[f32; 4]> {
++        if self.hardware_input_attached() {
++            return None;
++        }
++        Some(self.touch.keyboard_rect(width, height))
++    }
++
+     /// The options `MouseHandler.turnPlayer` reads.
+     pub(super) fn look_options(&self) -> LookOptions {
+         LookOptions {
+@@ -23,11 +53,16 @@ impl Game<'_> {
+     pub(super) fn apply_mouse_look(&mut self) {
+         let mut look = self.look_options();
+         let time = self.started.elapsed().as_secs_f64();
+-        let pointer = self.captured || self.agent_pointer;
++        let pointer = self.captured
++            || self.agent_pointer
++            || (cfg!(target_os = "ios") && crate::entry::ios_virtual_mouse());
+         let grabbed = pointer
+             && self.screen == Screen::Playing
+             && (self.player.is_some() || self.studio.flying());
+-        let active = self.focused || self.agent_pointer;
++        // iOS's one game window can be visible and receiving input before
++        // UIKit reports it as key (17/18), and the shell's mouse/virtual-mouse
++        // path already delivered the motion; don't drop it on the focus flag.
++        let active = self.focused || self.agent_pointer || cfg!(target_os = "ios");
+         if active
+             && grabbed
+             && mod_api::__private::listened(mod_api::HookId::CalculatePlayerTurn)
+@@ -55,6 +90,218 @@ impl Game<'_> {
+         let zoom = self.zoom_turn_scale();
+         self.turn_player(x * zoom, y * zoom);
+     }
++    /// One finger on the on-screen controls: the joystick and buttons feed the
++    /// virtual pad; a drag on the world turns the camera.
++    pub(super) fn touch_event(&mut self, touch: &winit::event::Touch) {
++        if self.hardware_input_attached() {
++            return;
++        }
++        // The renderer, the HUD and the touch controls all use the surface
++        // size. winit's `inner_size` is the safe area and is smaller than the
++        // surface on a notched device, so it must not be used here.
++        let [width, height] = self.renderer.as_ref().map_or_else(
++            || {
++                self.window.as_ref().map_or([1, 1], |w| {
++                    let size = w.inner_size();
++                    [size.width.max(1), size.height.max(1)]
++                })
++            },
++            |r| [r.config.width.max(1), r.config.height.max(1)],
++        );
++        self.touch.viewport(width, height);
++        // winit reports touches in the full-screen drawable pixels and the
++        // surface is now configured at that same size, so the mapping is a
++        // plain division. The old safe-area offset mixed points and drawable
++        // pixels and shifted every control toward the top-left.
++        let point = [
++            (touch.location.x as f32 / width as f32).clamp(0.0, 1.0),
++            (touch.location.y as f32 / height as f32).clamp(0.0, 1.0),
++        ];
++        if touch.phase == winit::event::TouchPhase::Cancelled {
++            self.touch.cancel(touch.id as u64);
++            return;
++        }
++        let started = touch.phase == winit::event::TouchPhase::Started;
++        let ended = touch.phase == winit::event::TouchPhase::Ended;
++        // Tapping the hotbar picks its slot. Ask the HUD for its real GUI
++        // geometry: the bar is 182x22 GUI pixels, centred at the bottom, so a
++        // normalized strip is off by the GUI scale and the side margins.
++        if started {
++            let gui = horizon_client_render::hud::HudBatch::new(
++                [width, height],
++                self.settings.gui_scale_inputs(),
++            );
++            let (gw, gh) = (gui.width as f32, gui.height as f32);
++            let gx = point[0] * gw;
++            let gy = point[1] * gh;
++            let left = (gw - 182.0) / 2.0;
++            if gy >= gh - 22.0 && gy <= gh && gx >= left && gx <= left + 182.0 {
++                let slot = (((gx - left) / 20.0).floor() as usize).min(8);
++                self.hotbar_presses.push(slot);
++                self.touch.ignore(touch.id as u64);
++                return;
++            }
++        }
++        let owned = self.touch.owns_pointer(touch.id as u64);
++        let turns = self
++            .touch
++            .update(touch.id as u64, point, started, ended);
++        if ended && !owned {
++            // UIKit can pair a lost start with a later end after a system
++            // gesture. Drop any latch it left behind instead of mining again.
++            self.touch.clear();
++        }
++        // The shell's virtual-mouse drag owns a one-finger look: it sends
++        // the motion itself, and turning here as well would be twice the
++        // finger's travel. Multi-touch and non-drag touches keep this path.
++        let virtual_mouse = cfg!(target_os = "ios") && crate::entry::ios_virtual_mouse();
++        if turns != [0.0, 0.0] && !virtual_mouse {
++            let degrees = horizon_client_render::touch::camera_delta(
++                turns,
++                width,
++                height,
++                &self.touch.settings,
++            );
++            // `Entity.turn` units: the mouse's accumulated delta is degrees / 0.15.
++            self.look_turn(
++                f64::from(degrees[0]) / 0.15,
++                f64::from(degrees[1]) / 0.15,
++            );
++        }
++    }
++    pub(super) fn apply_touch_key_events(&mut self) -> bool {
++        use horizon_client_input::held::Source;
++        use horizon_client::keybinds::{key_code, mouse_button};
++        let mut attack_clicked = false;
++        for (label, down) in self.touch.key_events() {
++            let mouse = match label.as_str() {
++                "MouseLeft" => {
++                    attack_clicked |= down;
++                    continue;
++                }
++                "MouseRight" => Some("key.mouse.right"),
++                "MouseMiddle" => Some("key.mouse.middle"),
++                _ => None,
++            };
++            if let Some(mouse) = mouse.and_then(mouse_button) {
++                let _ = self.mouse_mapping(mouse, down, Source::Pad);
++                continue;
++            }
++            let suffix = match label.as_str() {
++                "Esc" => "escape",
++                "Ctrl" => "left.control",
++                "Shift" => "left.shift",
++                "action:key.swapOffhand" => "f",
++                other => other,
++            };
++            let name = format!("key.keyboard.{}", suffix.to_ascii_lowercase());
++            if let Some(key) = key_code(&name) {
++                if matches!(key, KeyCode::ShiftLeft | KeyCode::ControlLeft) {
++                    let slot = usize::from(key == KeyCode::ControlLeft);
++                    let action = if down { horizon_client_input::keymapping::KeyAction::Press }
++                                 else { horizon_client_input::keymapping::KeyAction::Release };
++                    let screen_open = self.screen != Screen::Playing || self.title.is_some();
++                    self.toggles.key(slot, action, screen_open, false);
++                    self.sync_toggle(slot);
++                    if down {
++                        let _ = self.key_pressed(key, key);
++                    }
++                } else {
++                    let _ = self.mapped_key(key, down, false, key, Source::Pad);
++                }
++            }
++        }
++        attack_clicked
++    }
++
++    /// A key added to the inventory or pause canvas, apart from the pointer
++    /// buttons the caller delivers as mouse clicks. The keyboard control
++    /// toggles the system keyboard; every other label is one press and
++    /// release through the normal on-screen key path.
++    pub(super) fn deliver_menu_label(&mut self, label: &str) {
++        if matches!(label, "系统键盘" | "键盘" | "Keyboard") {
++            self.toggle_keyboard_input();
++            return;
++        }
++        self.touch.tap_label(label);
++        let _ = self.apply_touch_key_events();
++    }
++
++    pub(super) fn apply_touch_attack(&mut self, held: bool, clicked: bool) {
++        let was_held = std::mem::replace(&mut self.touch_attack_down, held);
++        use horizon_client_input::held::Source;
++        let button = winit::event::MouseButton::Left;
++        // Touch already chooses between a held button and an explicit toggle.
++        // A controller/keyboard toggle must not swallow the touch release.
++        // The touch release clears its own latch even while a keyboard or
++        // mouse is attached. Only a physical button that still holds the same
++        // action keeps it down.
++        if held {
++            self.toggles.0[2].set_down(true, false);
++            self.left = self.toggles.is_down(2);
++        } else if !self.mouse_mapping_held_elsewhere(button, Source::Pad) {
++            // Releasing is idempotent and must run even when the previous
++            // frame already saw no attack. Otherwise a release that arrives
++            // after a screen transition can leave left stuck down and mine
++            // again as soon as the world resumes. force_up also drops a pad
++            // toggle that set_down(false) cannot clear.
++            self.toggles.0[2].force_up();
++            self.left = self.toggles.is_down(2);
++        }
++        if (!was_held && held) || clicked {
++            self.pvp_click(button);
++            self.mouse_mapping_click(button);
++        }
++    }
++    /// Acts on the one-shot touch buttons that are not pad buttons.
++    pub(super) fn apply_touch_requests(&mut self) {
++        use horizon_client::debug_keys::KeyAction;
++        if std::mem::take(&mut self.touch.clicked) {
++            self.audio.play_button_click();
++        }
++        if std::mem::take(&mut self.touch.debug_requested) {
++            self.debug_key(KeyCode::F3, KeyAction::Press);
++            self.debug_key(KeyCode::F3, KeyAction::Release);
++        }
++        if std::mem::take(&mut self.touch.perspective_requested) {
++            let _ = self.key_pressed(KeyCode::F5, KeyCode::F5);
++        }
++        if std::mem::take(&mut self.touch.settings_requested) {
++            let _ = self.key_pressed(KeyCode::F1, KeyCode::F1);
++        }
++        if self.touch.take_keyboard_request() {
++            self.toggle_keyboard_input();
++        }
++        if std::mem::take(&mut self.touch.chat_requested) {
++            self.open_chat_method("");
++        }
++    }
++
++    /// The dedicated keyboard control: with a focused text field it toggles
++    /// the system keyboard; with none it opens chat and asks for the keyboard.
++    pub(crate) fn toggle_keyboard_input(&mut self) {
++        if self.text_field_focused() {
++            let show = !self.ime_allowed;
++            self.ime_hidden = !show;
++            if let Some(window) = &self.window {
++                window.set_ime_allowed(show);
++            }
++            self.ime_allowed = show;
++            self.ime_area = None;
++            if !show {
++                horizon_client::preedit::reset();
++            }
++            return;
++        }
++        self.open_chat_method("");
++        self.ime_focus_was_active = true;
++        self.ime_hidden = false;
++        if let Some(window) = &self.window {
++            window.set_ime_allowed(true);
++        }
++        self.ime_allowed = true;
++        self.ime_area = None;
++    }
+     /// `Minecraft.pause`: a single-player game with a pausing screen open.
+     pub(super) fn pauses_game(&self) -> bool {
+         self.has_singleplayer_server()
+@@ -180,6 +427,16 @@ impl Game<'_> {
+             // InputQuirks.RESTORE_KEY_STATE_AFTER_MOUSE_GRAB is off (macOS).
+             self.restore_held_keys();
+         }
++        #[cfg(target_os = "ios")]
++        {
++            // iOS has no winit cursor grab: the UIKit shell holds the pointer
++            // and the pointer-hidden flag it reads. Treat the grab as the
++            // shell's, so a request cannot fail and leave captured false -
++            // which made every frame re-capture and drop a motion sample.
++            self.captured = capture;
++            self.capture_mode = None;
++            return;
++        }
+         let Some(window) = &self.window else { return };
+         let size = self.renderer.as_ref().map_or_else(
+             || window.inner_size().into(),
+@@ -326,11 +583,16 @@ impl Game<'_> {
+             );
+         }
+         // Outside a run, a window whose grab is the system's holds it exactly while the game
+-        // has it grabbed; only a run leaves the two apart.
+-        if !self.internal_grab() && self.captured != self.capture_mode.is_some() {
+-            let grab = self.captured;
+-            self.captured = self.capture_mode.is_some();
+-            self.capture(grab);
++        // has it grabbed; only a run leaves the two apart. iOS has no system grab to
++        // reconcile (winit refuses one there and capture keeps the state itself), so
++        // running this per frame would reset captured right before the frame reads it.
++        #[cfg(not(target_os = "ios"))]
++        {
++            if !self.internal_grab() && self.captured != self.capture_mode.is_some() {
++                let grab = self.captured;
++                self.captured = self.capture_mode.is_some();
++                self.capture(grab);
++            }
+         }
+     }
+     /// A Linux window manager can release the native pointer grab while the
+diff --git a/crates/horizon-client/src/game/interface/shader_packs.rs b/crates/horizon-client/src/game/interface/shader_packs.rs
+index c748964..39bcc47 100644
+--- a/crates/horizon-client/src/game/interface/shader_packs.rs
++++ b/crates/horizon-client/src/game/interface/shader_packs.rs
+@@ -631,6 +631,7 @@ impl Game<'_> {
+             invisible,
+             sneaking: p.pose == horizon_client::pose::Pose::Crouching,
+             sprinting: p.sprinting,
++            alive: p.health.health() > 0.0,
+         }
+     }
+ 
+diff --git a/crates/horizon-client/src/game/modding/native_mapping_presses.rs b/crates/horizon-client/src/game/modding/native_mapping_presses.rs
+index fd96e76..abd3ae4 100644
+--- a/crates/horizon-client/src/game/modding/native_mapping_presses.rs
++++ b/crates/horizon-client/src/game/modding/native_mapping_presses.rs
+@@ -46,6 +46,10 @@ impl Game<'_> {
+             MouseButton::Right => (3, self.settings.toggle_use),
+             _ => return,
+         };
++        // iOS has no toggle attack or use: a tap must not latch the mapping and
++        // keep breaking blocks after the finger or button is up, whatever an
++        // options.txt from an older install says.
++        let option = option && !cfg!(target_os = "ios");
+         self.toggles.0[slot].set_down(down, option);
+         self.left = self.toggles.is_down(2);
+         self.right = self.toggles.is_down(3);
+diff --git a/crates/horizon-client/src/game/runtime/frame_autotune.rs b/crates/horizon-client/src/game/runtime/frame_autotune.rs
+index 37af012..4f33a46 100644
+--- a/crates/horizon-client/src/game/runtime/frame_autotune.rs
++++ b/crates/horizon-client/src/game/runtime/frame_autotune.rs
+@@ -42,6 +42,34 @@ pub(super) fn observe(
+             culling.reset();
+         }
+     }
++    // A pack that misses the display's frame rate has one expensive pass to blame, and the
++    // player's log is the only place that can say which. Once per half minute, write each
++    // pass's GPU time (the same numbers the shader debug overlay shows).
++    if r.shader_pack_kind().is_some() {
++        static LAST: std::sync::Mutex<Option<std::time::Instant>> = std::sync::Mutex::new(None);
++        let now = std::time::Instant::now();
++        let due = LAST
++            .lock()
++            .map(|mut last| {
++                let due = (*last).is_none_or(|at| now.duration_since(at).as_secs() >= 30);
++                if due {
++                    *last = Some(now);
++                }
++                due
++            })
++            .unwrap_or(false);
++        if due {
++            let times = r.shader_pass_times();
++            if !times.is_empty() {
++                let line = times
++                    .iter()
++                    .map(|(name, ms)| format!("{}={ms:.1}", name.replace(' ', "_")))
++                    .collect::<Vec<_>>()
++                    .join(" ");
++                log::info!("Horizon: shader pack pass times (ms): {line}");
++            }
++        }
++    }
+     // Dynamic Resolution: gentle while a shader pack runs (its history starts over at each
+     // change), quick for Horizon's own renderer.
+     if g.dynamic_resolution {
+diff --git a/crates/horizon-client/src/game/runtime/loading_screen.rs b/crates/horizon-client/src/game/runtime/loading_screen.rs
+index 2511aa2..f276011 100644
+--- a/crates/horizon-client/src/game/runtime/loading_screen.rs
++++ b/crates/horizon-client/src/game/runtime/loading_screen.rs
+@@ -3,6 +3,11 @@
+ //! an unclean last exit, a fullscreen the window system could not show.
+ use super::*;
+ 
++/// The loading screen's heartbeat for the iOS port: the last line before a
++/// freeze says whether it was still looping and whether rest was ready.
++static LOADING_HEARTBEAT: std::sync::atomic::AtomicU64 =
++    std::sync::atomic::AtomicU64::new(0);
++
+ /// The window system ended the event loop with a failure (on Linux, a compositor dropping the
+ /// connection after a protocol error) while fullscreen was on: the next start opens windowed, so a
+ /// fullscreen the system can't show doesn't crash every launch (#2904).
+@@ -258,6 +263,20 @@ impl Loading {
+             event_loop.exit();
+             return;
+         }
++        let beat = LOADING_HEARTBEAT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
++        if beat % 120 == 0 {
++            let rest_ready = self
++                .loaded
++                .as_ref()
++                .and_then(|loaded| loaded.as_ref().ok())
++                .and_then(|loaded| loaded.rest_loader.as_ref())
++                .is_none_or(|loader| loader.ready().unwrap_or(false));
++            log::info!(
++                "Horizon: iOS loading {beat} title_drawn={} loaded={} rest_ready={rest_ready}",
++                self.title_drawn,
++                self.loaded.is_some(),
++            );
++        }
+         if let Err(error) = self.poll_menu_resources() {
+             self.error = Some(error);
+             event_loop.exit();
+@@ -265,12 +284,15 @@ impl Loading {
+         }
+         self.poll_menu_realms(event_loop);
+         if let Some(w) = &self.window {
+-            if self.options.as_ref().is_some_and(|o| o.offscreen) {
++            if self.options.as_ref().is_some_and(|o| o.offscreen)
++                || cfg!(target_os = "ios")
++            {
+                 self.draw();
+             } else {
+                 w.request_redraw();
+             }
+         }
++        // Match the game loop: iOS presents at the display's refresh rate.
+         event_loop.set_control_flow(ControlFlow::Poll);
+     }
+     pub(super) fn draw(&mut self) {
+@@ -419,6 +441,45 @@ pub(super) enum App {
+     Loading(Box<Loading>),
+     Ready(Box<split::Split<'static>>),
+ }
++#[cfg(target_os = "ios")]
++fn touch_as_mouse(event: &WindowEvent, offset: (f64, f64)) -> Option<Vec<WindowEvent>> {
++    let WindowEvent::Touch(touch) = event else {
++        return None;
++    };
++    let device_id = touch.device_id.clone();
++    let position = winit::dpi::PhysicalPosition::new(
++        touch.location.x - offset.0,
++        touch.location.y - offset.1,
++    );
++    let cursor = WindowEvent::CursorMoved { device_id: device_id.clone(), position };
++    Some(match touch.phase {
++        winit::event::TouchPhase::Started => vec![
++            cursor,
++            WindowEvent::MouseInput {
++                device_id,
++                state: winit::event::ElementState::Pressed,
++                button: winit::event::MouseButton::Left,
++            },
++        ],
++        winit::event::TouchPhase::Moved => vec![cursor],
++        winit::event::TouchPhase::Ended | winit::event::TouchPhase::Cancelled => {
++            vec![
++                cursor,
++                WindowEvent::MouseInput {
++                    device_id,
++                    state: winit::event::ElementState::Released,
++                    button: winit::event::MouseButton::Left,
++                },
++            ]
++        },
++    })
++}
++
++#[cfg(not(target_os = "ios"))]
++fn touch_as_mouse(_event: &WindowEvent, _offset: (f64, f64)) -> Option<Vec<WindowEvent>> {
++    None
++}
++
+ impl ApplicationHandler for App {
+     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
+         match self {
+@@ -427,6 +488,194 @@ impl ApplicationHandler for App {
+         }
+     }
+     fn window_event(&mut self, event_loop: &ActiveEventLoop, id: WindowId, event: WindowEvent) {
++        // In play the on-screen joystick, buttons and look area own the
++        // fingers. Everywhere else a finger is a click for the menus.
++        if let WindowEvent::Touch(touch) = &event {
++            if matches!(
++                touch.phase,
++                winit::event::TouchPhase::Started
++                    | winit::event::TouchPhase::Ended
++                    | winit::event::TouchPhase::Cancelled
++            ) {
++                log::info!(
++                    "Horizon: iOS touch {:?} id {} at {:.1},{:.1}",
++                    touch.phase,
++                    touch.id,
++                    touch.location.x,
++                    touch.location.y
++                );
++            }
++            if let App::Ready(game) = self {
++                if game.host.menu_escape_touch == Some(touch.id as u64) {
++                    if matches!(touch.phase, winit::event::TouchPhase::Ended | winit::event::TouchPhase::Cancelled) {
++                        game.host.menu_escape_touch = None;
++                    }
++                    if touch.phase != winit::event::TouchPhase::Started {
++                        return;
++                    }
++                    game.host.menu_escape_touch = None;
++                }
++                if touch.phase == winit::event::TouchPhase::Started
++                    && !game.host.hardware_input_attached()
++                    && game.host.screen == Screen::Playing
++                    && game.host.title.is_none()
++                {
++                    let size = game
++                        .host
++                        .renderer
++                        .as_ref()
++                        .map_or([1, 1], |r| [r.config.width, r.config.height]);
++                    game.host.touch.viewport(size[0].max(1), size[1].max(1));
++                    let gui = horizon_client_render::hud::HudBatch::new(
++                        size,
++                        game.host.settings.gui_scale_inputs(),
++                    );
++                    let x = (touch.location.x / f64::from(size[0].max(1))) as f32 * gui.width;
++                    let y = (touch.location.y / f64::from(size[1].max(1))) as f32 * gui.height;
++                    if let Some([kx, ky, kw, kh]) =
++                        game.host.keyboard_button_rect(gui.width, gui.height)
++                        && x >= kx
++                        && x < kx + kw
++                        && y >= ky
++                        && y < ky + kh
++                    {
++                        game.host.menu_escape_touch = Some(touch.id as u64);
++                        game.host.toggle_keyboard_input();
++                        return;
++                    }
++                }
++                if !game.host.gui_takes_touch() {
++                    game.host.touch_event(touch);
++                    return;
++                }
++            }
++        }
++        // Menus hit-test in the renderer surface. The touch is in the full
++        // screen, so remove the safe-area inset before handing it over.
++        let offset = match self {
++            App::Ready(game) => {
++                let size = game
++                    .host
++                    .renderer
++                    .as_ref()
++                    .map_or([1, 1], |r| [r.config.width, r.config.height]);
++                game.host.window.as_ref().map_or((0.0, 0.0), |w| {
++                    let outer = w.outer_size();
++                    (
++                        ((outer.width as f64 - size[0] as f64) / 2.0).max(0.0),
++                        ((outer.height as f64 - size[1] as f64) / 2.0).max(0.0),
++                    )
++                })
++            }
++            App::Loading(loading) => {
++                let size = loading
++                    .renderer
++                    .as_ref()
++                    .map_or([1, 1], |r| [r.config.width, r.config.height]);
++                loading.window.as_ref().map_or((0.0, 0.0), |w| {
++                    let outer = w.outer_size();
++                    (
++                        ((outer.width as f64 - size[0] as f64) / 2.0).max(0.0),
++                        ((outer.height as f64 - size[1] as f64) / 2.0).max(0.0),
++                    )
++                })
++            }
++        };
++        if let App::Ready(game) = self {
++            if let WindowEvent::Touch(touch) = &event
++                && game.host.gui_takes_touch()
++                && touch.phase == winit::event::TouchPhase::Started
++            {
++                let size = game
++                    .host
++                    .renderer
++                    .as_ref()
++                    .map_or([1, 1], |r| [r.config.width, r.config.height]);
++                let gui = horizon_client_render::hud::HudBatch::new(size, game.host.settings.gui_scale_inputs());
++                let x = ((touch.location.x - offset.0) / f64::from(size[0].max(1))) as f32 * gui.width;
++                let y = ((touch.location.y - offset.1) / f64::from(size[1].max(1))) as f32 * gui.height;
++                let menu_screen = match game.host.screen {
++                    Screen::Inventory | Screen::Creative => Some(0),
++                    Screen::Paused => Some(1),
++                    _ => None,
++                };
++                if let Some(menu_screen) = menu_screen
++                    && !game.host.hardware_input_attached()
++                {
++                    game.host.touch.viewport(size[0].max(1), size[1].max(1));
++                    let point = [x / gui.width.max(1.0), y / gui.height.max(1.0)];
++                    if let Some(index) = game.host.touch.menu_button_at(menu_screen, point) {
++                        let label = game
++                            .host
++                            .touch
++                            .menu_button_label(index)
++                            .map(|label| label.to_owned());
++                        if let Some(label) = label {
++                            game.host.menu_escape_touch = Some(touch.id as u64);
++                            let button = match label.as_str() {
++                                "MouseLeft" => Some(winit::event::MouseButton::Left),
++                                "MouseRight" => Some(winit::event::MouseButton::Right),
++                                "MouseMiddle" => Some(winit::event::MouseButton::Middle),
++                                _ => None,
++                            };
++                            if let Some(button) = button {
++                                let device_id = winit::event::DeviceId::dummy();
++                                for state in [
++                                    winit::event::ElementState::Pressed,
++                                    winit::event::ElementState::Released,
++                                ] {
++                                    game.window_event(
++                                        event_loop,
++                                        id,
++                                        WindowEvent::MouseInput {
++                                            device_id,
++                                            state,
++                                            button,
++                                        },
++                                    );
++                                }
++                            } else {
++                                game.host.deliver_menu_label(&label);
++                            }
++                            return;
++                        }
++                    }
++                }
++                if !game.host.hardware_input_attached() {
++                    if let Some([kx, ky, kw, kh]) =
++                        game.host.keyboard_button_rect(gui.width, gui.height)
++                    {
++                        if x >= kx && x < kx + kw && y >= ky && y < ky + kh {
++                            game.host.menu_escape_touch = Some(touch.id as u64);
++                            game.host.toggle_keyboard_input();
++                            return;
++                        }
++                    }
++                    let menu_inventory =
++                        matches!(game.host.screen, Screen::Inventory | Screen::Creative);
++                    let [left, top, width, height] = game.host.touch.settings.menu_escape_rect(
++                        menu_inventory, gui.width, gui.height,
++                    );
++                    if x >= left && x < left + width && y >= top && y < top + height {
++                        game.host.menu_escape_touch = Some(touch.id as u64);
++                        let _ = game.host.key_pressed(KeyCode::Escape, KeyCode::Escape);
++                        return;
++                    }
++                }
++            }
++        }
++        if matches!(&event, WindowEvent::Touch(_))
++            && let App::Ready(game) = self
++            && game.host.hardware_input_attached()
++        {
++            return;
++        }
++        if let Some(events) = touch_as_mouse(&event, offset) {
++            for event in events {
++                self.window_event(event_loop, id, event);
++            }
++            return;
++        }
+         match self {
+             App::Loading(loading) => loading.window_event(event_loop, id, event),
+             App::Ready(game) => game.window_event(event_loop, id, event),
+diff --git a/crates/horizon-client/src/game/runtime/loading_window.rs b/crates/horizon-client/src/game/runtime/loading_window.rs
+index 041b72b..782a513 100644
+--- a/crates/horizon-client/src/game/runtime/loading_window.rs
++++ b/crates/horizon-client/src/game/runtime/loading_window.rs
+@@ -297,6 +297,39 @@ pub(super) fn start_game<'a>(
+         Some(settings) => settings,
+         None => Settings::load(&Game::options_path()),
+     };
++    #[cfg(target_os = "ios")]
++    {
++        // Cap iOS rendering to the display target and use paced presentation.
++        settings.max_fps = match std::env::var("HORIZON_IOS_FPS").as_deref() {
++                Ok("60") => 60,
++                _ => 120,
++            };
++        settings.vsync = true;
++        settings.horizon.battery = false;
++        // Vanilla's AFK limit drops to 30 FPS after a minute without an input
++        // event, and a touch player moving the joystick generates none: the
++        // game looked like it "slid down to 30 FPS" until opening a screen
++        // counted as input again. On iOS the limit only applies when the app
++        // is minimised, not while someone is playing.
++        settings.inactivity_fps_limit = "minimized".into();
++        // Tap-to-toggle attack and use latched mining on the first click: the
++        // release does nothing in a ToggleKeyMapping, so a click kept breaking
++        // blocks until the next click. An options.txt from an older run can
++        // still carry them on. On iOS both are hold-to-act for good.
++        settings.toggle_attack = false;
++        settings.toggle_use = false;
++        if !settings.horizon.shader_pack.is_empty() {
++            // A `shaders/` pack runs a dozen full-screen passes over the panel's
++            // pixels, and the iPad's native panel is several times a phone's:
++            // start the resolution at a 50% floor and let Dynamic Resolution
++            // climb toward 100% only while the frame time has room. A pack is
++            // off, or has no option, this leaves the player's own setting.
++            settings.horizon.resolution_scale = settings.horizon.resolution_scale.min(30);
++            settings.horizon.dynamic_resolution = true;
++            // Reuse the shadow map while nothing that changes it has moved.
++            settings.horizon.shadow_cache = true;
++        }
++    }
+     if let Some(d) = options.distance_override {
+         settings.render_distance = d;
+     }
+@@ -327,8 +360,11 @@ pub(super) fn start_game<'a>(
+     if game.options.benchmark.is_some() {
+         // The same conditions on every machine: no VSync, no frame cap, no
+         // pause or idle limit without focus. In memory only, never saved.
+-        game.settings.vsync = false;
+-        game.settings.max_fps = 260;
++        game.settings.vsync = true;
++        game.settings.max_fps = match std::env::var("HORIZON_IOS_FPS").as_deref() {
++                Ok("60") => 60,
++                _ => 120,
++            };
+         game.settings.inactivity_fps_limit = "minimized".into();
+         game.options.no_pause = true;
+     }
+diff --git a/crates/horizon-client/src/game/runtime/resource_load.rs b/crates/horizon-client/src/game/runtime/resource_load.rs
+index f644b7b..3ed3d33 100644
+--- a/crates/horizon-client/src/game/runtime/resource_load.rs
++++ b/crates/horizon-client/src/game/runtime/resource_load.rs
+@@ -782,11 +782,16 @@ pub(super) fn load_resources(
+                     started,
+                     true,
+                 )
+-                .map_err(|error| error.to_string())?;
++                .map_err(|error| {
++                    log::error!("Horizon: world rest failed: {error}");
++                    error.to_string()
++                })?;
++                log::info!("Horizon: rest loader publishing");
+                 resources
+                     .rest
+                     .set(rest)
+                     .map_err(|_| "world resources already loaded".to_owned())?;
++                log::info!("Horizon: rest loader published");
+                 progress.set(9);
+                 log::info!(
+                     "Horizon: rest-ready after {} ms",
+@@ -872,6 +877,15 @@ pub(super) fn load_resources(
+             }
+         }
+     };
++    // Do not hand the title screen resources whose background rest tables are
++    // still unpublished: it reads (and on a phone waits for) them immediately.
++    // Joining here keeps the loading screen up a little longer instead.
++    let rest_loader = if let Some(loader) = rest_loader {
++        loader.finish()?;
++        None
++    } else {
++        None
++    };
+     Ok(Loaded {
+         game_cpu,
+         entity_models,
+diff --git a/crates/horizon-client/src/game/runtime/resource_tables.rs b/crates/horizon-client/src/game/runtime/resource_tables.rs
+index ee73abf..3704fed 100644
+--- a/crates/horizon-client/src/game/runtime/resource_tables.rs
++++ b/crates/horizon-client/src/game/runtime/resource_tables.rs
+@@ -23,9 +23,30 @@ pub(super) fn load_animate_tables(
+ 
+ impl Resources {
+     pub(super) fn rest(&self) -> &WorldRest {
+-        self.rest
+-            .get()
+-            .expect("world resources joined before entry")
++        if let Some(rest) = self.rest.get() {
++            return rest;
++        }
++        // The title screen can draw before the background rest loader
++        // publishes its tables, especially on a phone's slower storage. Wait
++        // for the loader instead of panicking; the loader runs on its own
++        // thread and does not need the render thread.
++        let started = std::time::Instant::now();
++        let deadline = started + std::time::Duration::from_secs(120);
++        let mut next_log = 2;
++        loop {
++            if let Some(rest) = self.rest.get() {
++                return rest;
++            }
++            let waited = started.elapsed().as_secs();
++            if waited >= next_log {
++                log::warn!("Horizon: waiting for world resources ({waited}s)");
++                next_log = waited + 2;
++            }
++            if std::time::Instant::now() >= deadline {
++                panic!("world resources were not loaded within 120 s");
++            }
++            std::thread::sleep(std::time::Duration::from_millis(5));
++        }
+     }
+     pub(super) fn facts(&self) -> &BlockFacts {
+         &self.core.facts
+diff --git a/crates/horizon-client/src/game/runtime/window_handler.rs b/crates/horizon-client/src/game/runtime/window_handler.rs
+index 6a86a75..57db634 100644
+--- a/crates/horizon-client/src/game/runtime/window_handler.rs
++++ b/crates/horizon-client/src/game/runtime/window_handler.rs
+@@ -312,9 +312,33 @@ impl Game<'_> {
+         }
+         horizon_client::spans::time("server_packs", || self.tick_server_packs());
+         horizon_client::spans::time("control", || self.poll_control(event_loop));
++        #[cfg(target_os = "ios")]
++        let [gyro_x, gyro_y] = crate::entry::take_ios_motion();
+         if self.pending_save.is_some() {
+             return;
+         }
++        let mut touch_attack = false;
++        if self.screen == Screen::Playing && self.focused && !self.gui_takes_touch() {
++            #[cfg(target_os = "ios")]
++            if self.title.is_none() && (gyro_x != 0.0 || gyro_y != 0.0) {
++                self.look_turn(gyro_x, gyro_y);
++            }
++            let mut touch = self.touch.poll_state();
++            touch_attack = touch.triggers[1] > 0.1 || self.touch.extra_attack_held();
++            touch.triggers[1] = 0.0;
++            self.pad.inject_state(touch);
++            self.apply_touch_requests();
++        } else {
++            // A screen or overlay (inventory, sign editor, a dialog) owns the
++            // touches. A finger that opened it is still down, and its release
++            // goes to the overlay as a click instead of lifting the touch
++            // control, so clear the pad here or the last button stays held and
++            // keeps mining.
++            self.touch.clear();
++            self.pad.inject_state(Default::default());
++        }
++        let attack_clicked = self.apply_touch_key_events();
++        self.apply_touch_attack(touch_attack, attack_clicked);
+         horizon_client::spans::time("pads", || self.poll_pads(event_loop));
+         self.settle_after_run(event_loop);
+         self.pause_if_inactive();
+@@ -326,9 +350,13 @@ impl Game<'_> {
+             return;
+         }
+         if let Some(w) = &self.window {
+-            if self.options.offscreen {
++            if self.options.offscreen || cfg!(target_os = "ios") {
+                 // Offscreen frames don't wait for the window to be drawn: an
+                 // occluded window (a locked macOS session) gets no redraws.
++                // iOS drives the frame here too: its CAMetalLayer-backed view
++                // does not get winit's `RedrawRequested` queue after the first
++                // frame, and requesting one during `AboutToWait` trips winit's
++                // own state assertion.
+                 let id = w.id();
+                 self.handle_window_event(
+                     event_loop,
+@@ -351,11 +379,21 @@ impl Game<'_> {
+         }
+         // Consume the last frame's result: a hidden compositor may stop sending
+         // redraws altogether, leaving a successful result stale indefinitely.
+-        event_loop.set_control_flow(event_loop::redraw_flow(
++        let flow = event_loop::redraw_flow(
+             &mut self.frame_drawn,
+             self.options.offscreen,
+             Instant::now(),
+-        ));
++        );
++        if cfg!(target_os = "ios") {
++            // The frame is drawn directly in `AboutToWait`. Poll instead of
++            // waiting 16 ms: iOS presents at the display's refresh rate, and
++            // the old 60 Hz wait capped 120 Hz ProMotion devices too.
++            event_loop.set_control_flow(if self.focused { ControlFlow::Poll } else {
++                ControlFlow::WaitUntil(Instant::now() + std::time::Duration::from_millis(33))
++            });
++        } else {
++            event_loop.set_control_flow(flow);
++        }
+     }
+ }
+ 
+@@ -417,6 +455,8 @@ impl ApplicationHandler for Game<'_> {
+         self.resize_state = Some(self.resize_state_of(window.inner_size()));
+         self.window = Some(window);
+         self.ime_allowed = false;
++        self.ime_hidden = false;
++        self.ime_focus_was_active = false;
+         self.ime_area = None;
+         self.apply_settings();
+         self.previous = Instant::now();
+@@ -437,14 +477,13 @@ impl ApplicationHandler for Game<'_> {
+         };
+         self.handle_window_event(event_loop, id, event, input_trace::InputOrigin::User);
+         if let Some((event, modifiers)) = key {
+-            use winit::platform::modifier_supplement::KeyEventExtModifierSupplement;
+             let name = match event.physical_key {
+                 PhysicalKey::Code(code) => horizon_client::keybinds::key_name(code),
+                 PhysicalKey::Unidentified(_) => None,
+             };
+             let layout_key = horizon_client::keybinds::layout_key_name(
+                 event.physical_key,
+-                &event.key_without_modifiers(),
++                &horizon_client::keybinds::layout_key(&event),
+             );
+             let raw_code = horizon_client::keybinds::raw_key_code(event.physical_key);
+             let action = match (event.state, event.repeat) {
+@@ -461,11 +500,16 @@ impl ApplicationHandler for Game<'_> {
+     fn device_event(&mut self, event_loop: &ActiveEventLoop, _: DeviceId, event: DeviceEvent) {
+         // A composited view renders offscreen but its keyboard/mouse owner still
+         // controls a visible native window. A headless offscreen run never does.
++        // iOS delivers mouse motion to the one game window even before UIKit
++        // has marked it key (the 17/18 window timing above); a virtual-mouse
++        // drag must still turn the view, so the focus flag is not required
++        // there. A backgrounded app stops the loop, so no stale motion plays.
+         if self.pending_save.is_none()
+             && !self.scripted_run()
+             && !self.unclaimed_window
+-            && self.captured
+-            && self.focused
++            && (self.captured
++                || (cfg!(target_os = "ios") && crate::entry::ios_virtual_mouse()))
++            && (self.focused || cfg!(target_os = "ios"))
+             && self.keyboard_mouse
+             && (!self.options.offscreen || self.split_window)
+             && self.screen == Screen::Playing
+diff --git a/crates/horizon-hdr/Cargo.toml b/crates/horizon-hdr/Cargo.toml
+index bd16669..9d5ba23 100644
+--- a/crates/horizon-hdr/Cargo.toml
++++ b/crates/horizon-hdr/Cargo.toml
+@@ -9,7 +9,7 @@ description = "HDR metadata for the swapchain: the Vulkan calls the crates that
+ [dependencies]
+ wgpu = { version = "30.0.1", default-features = false, features = ["vulkan"] }
+ 
+-[target.'cfg(not(target_os = "macos"))'.dependencies]
++[target.'cfg(any(target_os = "linux", target_os = "windows"))'.dependencies]
+ # The version wgpu-hal already uses.
+ ash = { version = "0.38", default-features = false }
+ 
+diff --git a/crates/horizon-hdr/src/lib.rs b/crates/horizon-hdr/src/lib.rs
+index 4c35972..1d82e98 100644
+--- a/crates/horizon-hdr/src/lib.rs
++++ b/crates/horizon-hdr/src/lib.rs
+@@ -9,7 +9,7 @@ pub mod wayland;
+ /// Opens a Vulkan device with `VK_EXT_hdr_metadata` too, when the GPU offers
+ /// it, so [`set_metadata`] can tell the compositor the real peak brightness.
+ /// `None` leaves opening to wgpu.
+-#[cfg(not(target_os = "macos"))]
++#[cfg(any(target_os = "linux", target_os = "windows"))]
+ pub fn open_vulkan_device(
+     adapter: &wgpu::Adapter,
+     desc: &wgpu::DeviceDescriptor<'_>,
+@@ -47,6 +47,16 @@ pub fn open_vulkan_device(
+     Some(unsafe { adapter.create_device_from_hal(open, desc) })
+ }
+ 
++/// Metal and other non-Vulkan backends have no `VK_EXT_hdr_metadata`; wgpu
++/// opens the device itself and the surface's own metadata path is used.
++#[cfg(not(any(target_os = "linux", target_os = "windows")))]
++pub fn open_vulkan_device(
++    _adapter: &wgpu::Adapter,
++    _desc: &wgpu::DeviceDescriptor<'_>,
++) -> Option<Result<(wgpu::Device, wgpu::Queue), wgpu::RequestDeviceError>> {
++    None
++}
++
+ /// wgpu's opt-in to its `EXPERIMENTAL_*` features, which the crates that forbid unsafe code
+ /// can't give: hardware ray queries, asked for only when the player turns ray tracing on
+ /// (`gfx/ray_query.rs` in horizon-client-render).
+@@ -60,7 +70,7 @@ pub fn experimental_features() -> wgpu::ExperimentalFeatures {
+ /// content is BT.709, peaks at `peak` nits and is no darker than `black`. Needs a
+ /// device from `open_vulkan_device` and a configured surface; does nothing otherwise.
+ pub fn set_metadata(device: &wgpu::Device, surface: &wgpu::Surface<'_>, peak: f32, black: f32) {
+-    #[cfg(not(target_os = "macos"))]
++    #[cfg(any(target_os = "linux", target_os = "windows"))]
+     {
+         use wgpu::hal::api::Vulkan;
+         // Safety: read-only access to handles wgpu keeps alive while these guards live.
+@@ -87,11 +97,11 @@ pub fn set_metadata(device: &wgpu::Device, surface: &wgpu::Surface<'_>, peak: f3
+         // Safety: a live swapchain of this device, one metadata entry for it.
+         unsafe { loader.set_hdr_metadata(&[swapchain], &[metadata(peak, black)]) };
+     }
+-    #[cfg(target_os = "macos")]
++    #[cfg(not(any(target_os = "linux", target_os = "windows")))]
+     let _ = (device, surface, peak, black);
+ }
+ 
+-#[cfg(not(target_os = "macos"))]
++#[cfg(any(target_os = "linux", target_os = "windows"))]
+ fn metadata(peak: f32, black: f32) -> ash::vk::HdrMetadataEXT<'static> {
+     let xy = |x, y| ash::vk::XYColorEXT { x, y };
+     ash::vk::HdrMetadataEXT::default()
+@@ -107,7 +117,7 @@ fn metadata(peak: f32, black: f32) -> ash::vk::HdrMetadataEXT<'static> {
+         .max_frame_average_light_level(0.0)
+ }
+ 
+-#[cfg(all(test, not(target_os = "macos")))]
++#[cfg(all(test, any(target_os = "linux", target_os = "windows")))]
+ mod tests {
+     #[test]
+     fn the_frame_average_is_sent_as_unknown() {
+diff --git a/crates/horizon-mod-wasm/src/lib.rs b/crates/horizon-mod-wasm/src/lib.rs
+--- a/crates/horizon-mod-wasm/src/lib.rs
++++ b/crates/horizon-mod-wasm/src/lib.rs
+@@ -21,6 +21,7 @@
+ mod prepared;
+ mod registration_capabilities;
+ mod runtime;
++pub mod standard_library;
+ // Why this thread's last guest call answered nothing, for the generated proxies' errors.
+ use runtime::take_refusal as wasm_call_refusal;
+ #[allow(
+@@ -569,16 +570,21 @@
+             ..Loaded::default()
+         },
+         Ok(_) => {
+-            let std = std::env::current_exe()
+-                .ok()
+-                .and_then(|exe| std::fs::read(exe.with_file_name("horizon-wasm-std.wasm")).ok());
+-            load_available_std(
+-                std.as_deref(),
++            let mut stds = standard_library::Inventory::installed();
++            let loaded = stds.load(
+                 packages,
+                 Some(&cache),
+                 memory_cap_mib,
+                 launch.installation_side(),
+-            )
++            );
++            let diagnostics = stds.diagnostics.join("\n");
++            eprintln!("{diagnostics}");
++            if let Err(error) =
++                std::fs::write(game_dir.join("nclr-wasm-std-diagnostics.txt"), &diagnostics)
++            {
++                eprintln!("write wasm standard-library diagnostics: {error}");
++            }
++            loaded
+         }
+     };
+     refused.append(&mut loaded.refused);
+@@ -672,6 +678,7 @@
+     succeeded
+ }
+ 
++#[cfg(test)]
+ fn load_available_std(
+     std: Option<&[u8]>,
+     packages: Vec<WasmPackage>,
+@@ -731,6 +738,26 @@
+     memory_cap_mib: u32,
+     side: horizon_mod_package::manifest::Side,
+ ) -> Loaded {
++    load_with_cache_multi(
++        &[std_member],
++        &["provided std".into()],
++        packages,
++        cache,
++        memory_cap_mib,
++        side,
++        &mut Vec::new(),
++    )
++}
++
++fn load_with_cache_multi(
++    std_members: &[&[u8]],
++    std_names: &[String],
++    packages: Vec<WasmPackage>,
++    cache: Option<&module_cache::ModuleCache>,
++    memory_cap_mib: u32,
++    side: horizon_mod_package::manifest::Side,
++    diagnostics: &mut Vec<String>,
++) -> Loaded {
+     let (groups, refused) = groups(&packages, side);
+     let mut loaded = Loaded {
+         refused,
+@@ -748,86 +775,58 @@
+         }
+     };
+     for indices in groups {
+-        let mut members = vec![link::Member {
+-            name: "libstd.so",
+-            module: std_member,
+-        }];
+         let names: Vec<_> = indices
+             .iter()
+             .map(|&i| format!("lib{}.so", packages[i].manifest.id))
+             .collect();
+-        members.extend(indices.iter().zip(&names).map(|(&i, name)| link::Member {
+-            name,
+-            module: &packages[i].module,
+-        }));
+         let manifests: Vec<_> = indices
+             .iter()
+             .zip(&names)
+             .map(|(&i, name)| (name.as_str(), &packages[i].manifest))
+             .collect();
+-        let result = group_memory(&manifests, memory_cap_mib)
+-            .and_then(|memory_mib| WasmMod::instantiate(&engine, memory_mib, &members, cache))
+-            .and_then(|mods| {
+-                if mods.len() != indices.len() {
+-                    return Err(Refusal::Runtime("missing mod boundary exports".into()));
++        let mod_members: Vec<_> = indices
++            .iter()
++            .zip(&names)
++            .map(|(&i, name)| link::Member {
++                name,
++                module: &packages[i].module,
++            })
++            .collect();
++        let mut errors = Vec::new();
++        let mut last_error = None;
++        let mut chosen = None;
++        // The same mod group may have been built by different rustc releases;
++        // its core crate hash is part of the symbol name. Try every shipped
++        // std and keep the first that links and subscribes cleanly.
++        for (std_member, std_name) in std_members.iter().zip(std_names) {
++            let mut members = Vec::with_capacity(mod_members.len() + 1);
++            members.push(link::Member {
++                name: "libstd.so",
++                module: std_member,
++            });
++            members.extend(mod_members.iter().map(|member| link::Member {
++                name: member.name,
++                module: member.module,
++            }));
++            let attempt = group_memory(&manifests, memory_cap_mib)
++                .and_then(|memory_mib| WasmMod::instantiate(&engine, memory_mib, &members, cache))
++                .and_then(|mods| check_subscriptions(mods, indices.len()));
++            match attempt {
++                Ok(mods) => {
++                    diagnostics.push(format!("group {} linked with {std_name}", names.join("+")));
++                    chosen = Some(mods);
++                    break;
+                 }
+-                let _timer = load_times::timer(load_times::Phase::Subscribe);
+-                let mut checked = Vec::new();
+-                for mut module in mods {
+-                    let subscriptions: Vec<(String, i32, bool)> = module
+-                        .call(
+-                            CallClass::Load,
+-                            boundary::Frame::default(),
+-                            boundary::SUBSCRIBED,
+-                            None,
+-                            |_| {},
+-                            |r| r.take(),
+-                        )
+-                        .ok_or_else(|| Refusal::Runtime("subscriptions failed".into()))?;
+-                    registration_capabilities::check(&subscriptions)?;
+-                    module
+-                        .check_prepared_hooks(
+-                            &subscriptions
+-                                .iter()
+-                                .map(|(name, _, _)| boundary::hook_id(name))
+-                                .collect::<Vec<_>>(),
+-                        )
+-                        .map_err(Refusal::Runtime)?;
+-                    let names: Vec<String> = subscriptions
+-                        .iter()
+-                        .map(|(name, _, _)| name.clone())
+-                        .collect();
+-                    module.listeners = subscriptions
+-                        .into_iter()
+-                        .filter_map(|(name, priority, receive_cancelled)| {
+-                            boundary::hook_id(&name).map(|hook| mod_api::Listener {
+-                                hook: Some(hook),
+-                                priority,
+-                                receive_cancelled,
+-                            })
+-                        })
+-                        .collect::<Vec<_>>()
+-                        .leak();
+-                    // The ground provider runs on the worldgen workers, a contract wasm lacks yet.
+-                    if names.iter().any(|name| name == "alter_ground") {
+-                        return Err(Refusal::Runtime(
+-                        "alter_ground: worldgen ground providers are not yet available to wasm mods"
+-                            .into(),
+-                    ));
+-                    }
+-                    // A hook the wasm side cannot serve yet refuses the load by
+-                    // name with its reason, never a silent skip past a dead
+-                    // subscription.
+-                    if let Some(reason) = names.iter().find_map(|name| native_only_hook(name)) {
+-                        return Err(Refusal::Runtime(reason.into()));
+-                    }
+-                    module.subscribed = boundary::subscriptions_of("wasm mod", names);
+-                    checked.push(module);
++                Err(why) => {
++                    let message = format!("{std_name}: {why:?}: {why}");
++                    diagnostics.push(message.clone());
++                    errors.push(message);
++                    last_error = Some(why);
+                 }
+-                Ok(checked)
+-            });
+-        match result {
+-            Ok(mods) => {
++            }
++        }
++        match chosen {
++            Some(mods) => {
+                 for (module, i) in mods.into_iter().zip(indices) {
+                     let manifest = packages[i].manifest.clone();
+                     let id = Box::leak(manifest.id.clone().into_boxed_str());
+@@ -838,12 +837,87 @@
+                     loaded.manifests.push(manifest);
+                 }
+             }
+-            Err(why) => loaded.refused.extend(
+-                indices
+-                    .into_iter()
+-                    .map(|i| (packages[i].manifest.id.clone(), why.clone())),
+-            ),
++            None => {
++                let why = if std_members.len() == 1 {
++                    last_error.unwrap_or_else(|| {
++                        Refusal::Runtime("no shipped wasm std member linked".into())
++                    })
++                } else {
++                    Refusal::Runtime(format!(
++                        "all wasm standard-library candidates failed | {}",
++                        errors.join(" | ")
++                    ))
++                };
++                loaded.refused.extend(
++                    indices
++                        .into_iter()
++                        .map(|i| (packages[i].manifest.id.clone(), why.clone())),
++                );
++            }
+         }
+     }
+     loaded
++}
++
++fn check_subscriptions(
++    mods: Vec<WasmMod>,
++    expected: usize,
++) -> Result<Vec<WasmMod>, Refusal> {
++    if mods.len() != expected {
++        return Err(Refusal::Runtime("missing mod boundary exports".into()));
++    }
++    let _timer = load_times::timer(load_times::Phase::Subscribe);
++    let mut checked = Vec::new();
++    for mut module in mods {
++        let subscriptions: Vec<(String, i32, bool)> = module
++            .call(
++                CallClass::Load,
++                boundary::Frame::default(),
++                boundary::SUBSCRIBED,
++                None,
++                |_| {},
++                |r| r.take(),
++            )
++            .ok_or_else(|| Refusal::Runtime("subscriptions failed".into()))?;
++        registration_capabilities::check(&subscriptions)?;
++        module
++            .check_prepared_hooks(
++                &subscriptions
++                    .iter()
++                    .map(|(name, _, _)| boundary::hook_id(name))
++                    .collect::<Vec<_>>(),
++            )
++            .map_err(Refusal::Runtime)?;
++        let names: Vec<String> = subscriptions
++            .iter()
++            .map(|(name, _, _)| name.clone())
++            .collect();
++        module.listeners = subscriptions
++            .into_iter()
++            .filter_map(|(name, priority, receive_cancelled)| {
++                boundary::hook_id(&name).map(|hook| mod_api::Listener {
++                    hook: Some(hook),
++                    priority,
++                    receive_cancelled,
++                })
++            })
++            .collect::<Vec<_>>()
++            .leak();
++        // The ground provider runs on the worldgen workers, a contract wasm lacks yet.
++        if names.iter().any(|name| name == "alter_ground") {
++            return Err(Refusal::Runtime(
++                "alter_ground: worldgen ground providers are not yet available to wasm mods"
++                    .into(),
++            ));
++        }
++        // A hook the wasm side cannot serve yet refuses the load by
++        // name with its reason, never a silent skip past a dead
++        // subscription.
++        if let Some(reason) = names.iter().find_map(|name| native_only_hook(name)) {
++            return Err(Refusal::Runtime(reason.into()));
++        }
++        module.subscribed = boundary::subscriptions_of("wasm mod", names);
++        checked.push(module);
++    }
++    Ok(checked)
+ }
+
+ #[cfg(test)]
+diff --git a/crates/horizon-mod-wasm/src/module_cache.rs b/crates/horizon-mod-wasm/src/module_cache.rs
+index 4d01b0d..41b93cf 100644
+--- a/crates/horizon-mod-wasm/src/module_cache.rs
++++ b/crates/horizon-mod-wasm/src/module_cache.rs
+@@ -147,7 +147,10 @@ impl ModuleCache {
+         engine: &Engine,
+         bytes: &[u8],
+     ) -> wasmtime::Result<(Module, Source)> {
+-        #[cfg(unix)]
++        // iOS forbids spawning the compiler child. Without it the budget
++        // cannot be enforced, so compile inline; the cache is also disabled
++        // there because the app container rejects the private cache folder.
++        #[cfg(all(unix, not(target_os = "ios")))]
+         let child = if cfg!(test) {
+             None
+         } else {
+@@ -156,7 +159,7 @@ impl ModuleCache {
+                 self.budget.limit,
+             ))
+         };
+-        #[cfg(not(unix))]
++        #[cfg(any(not(unix), target_os = "ios"))]
+         let child = None;
+         self.load_with_child(engine, bytes, child)
+     }
+diff --git a/crates/horizon-mod-wasm/src/runtime.rs b/crates/horizon-mod-wasm/src/runtime.rs
+index 08e1688..932545a 100644
+--- a/crates/horizon-mod-wasm/src/runtime.rs
++++ b/crates/horizon-mod-wasm/src/runtime.rs
+@@ -176,6 +176,12 @@ pub(crate) fn test_engine() -> Engine {
+ /// The settings of the engine mods run on, without its epoch ticker.
+ pub(crate) fn engine_config() -> wasmtime::Config {
+     let mut config = wasmtime::Config::new();
++    // iOS forbids JIT code pages. Pulley is Wasmtime's portable interpreter and
++    // needs no executable memory, so the same modules run on device.
++    #[cfg(target_os = "ios")]
++    config
++        .target("pulley64")
++        .expect("wasmtime supports the pulley64 interpreter target");
+     without_threads(&mut config);
+     config.epoch_interruption(ENGINE_CONFIG.1);
+     config.max_wasm_stack(horizon_guest_stack::GUEST_STACK_BYTES);
+diff --git a/crates/horizon-shaders/src/config.rs b/crates/horizon-shaders/src/config.rs
+index 407abf0..2e095c3 100644
+--- a/crates/horizon-shaders/src/config.rs
++++ b/crates/horizon-shaders/src/config.rs
+@@ -411,9 +411,23 @@ impl Config {
+             "shadowMapResolution" => {
+                 if let Some(n) = number(value).filter(|n| *n >= 1.0) {
+                     s.resolution = (n as u32).min(16384);
++                    // A phone or tablet cannot afford a 2048² shadow map at
++                    // 120 Hz: 768² is under a fifth of its texels.
++                    #[cfg(target_os = "ios")]
++                    {
++                        s.resolution = s.resolution.min(768);
++                    }
++                }
++            }
++            "shadowDistance" => {
++                float(&mut s.distance);
++                // Fewer chunks in the shadow pass buys about what halving its
++                // resolution does, with less shimmer on the ground.
++                #[cfg(target_os = "ios")]
++                {
++                    s.distance = s.distance.min(96.0);
+                 }
+             }
+-            "shadowDistance" => float(&mut s.distance),
+             "shadowDistanceRenderMul" => float(&mut s.render_mul),
+             "voxelDistance" => float(&mut s.voxel_distance),
+             "shadowIntervalSize" => float(&mut s.interval),
+diff --git a/crates/horizon-threads/Cargo.toml b/crates/horizon-threads/Cargo.toml
+index 6d86d1f..ad08c0c 100644
+--- a/crates/horizon-threads/Cargo.toml
++++ b/crates/horizon-threads/Cargo.toml
+@@ -8,6 +8,8 @@ description = "Scheduling hints for the game's threads and its allocator, and th
+ 
+ [dependencies]
+ horizon-guest-stack = { path = "../horizon-guest-stack" }
++
++[target.'cfg(not(target_os = "ios"))'.dependencies]
+ mimalloc = { version = "0.1.52", default-features = false }
+ libmimalloc-sys = { version = "0.1.49", default-features = false, features = ["extended"] }
+ 
+diff --git a/crates/horizon-threads/src/alloc_count.rs b/crates/horizon-threads/src/alloc_count.rs
+index 5e2e8b6..88b9f0e 100644
+--- a/crates/horizon-threads/src/alloc_count.rs
++++ b/crates/horizon-threads/src/alloc_count.rs
+@@ -5,6 +5,11 @@ use std::{
+     sync::atomic::{AtomicU64, AtomicUsize, Ordering::Relaxed},
+ };
+ 
++#[cfg(not(target_os = "ios"))]
++use mimalloc::MiMalloc as BackingAlloc;
++#[cfg(target_os = "ios")]
++use std::alloc::System as BackingAlloc;
++
+ /// Blocks and bytes allocated and freed.
+ #[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
+ pub struct Counts {
+@@ -130,15 +135,15 @@ pub fn process() -> Counts {
+     total
+ }
+ 
+-/// mimalloc that counts every block; a `realloc` counts as a free plus an allocation.
++/// The heap allocator that counts every block; a `realloc` counts as a free plus an allocation.
+ pub struct CountingAllocator;
+ 
+-// SAFETY: forwards every call to mimalloc; counting never allocates.
++// SAFETY: forwards every call to the backing allocator; counting never allocates.
+ unsafe impl GlobalAlloc for CountingAllocator {
+     #[inline]
+     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+         // SAFETY: the caller's contract.
+-        let block = unsafe { mimalloc::MiMalloc.alloc(layout) };
++        let block = unsafe { BackingAlloc.alloc(layout) };
+         if !block.is_null() {
+             on_alloc(layout.size());
+         }
+@@ -147,7 +152,7 @@ unsafe impl GlobalAlloc for CountingAllocator {
+     #[inline]
+     unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
+         // SAFETY: the caller's contract.
+-        let block = unsafe { mimalloc::MiMalloc.alloc_zeroed(layout) };
++        let block = unsafe { BackingAlloc.alloc_zeroed(layout) };
+         if !block.is_null() {
+             on_alloc(layout.size());
+         }
+@@ -157,12 +162,12 @@ unsafe impl GlobalAlloc for CountingAllocator {
+     unsafe fn dealloc(&self, block: *mut u8, layout: Layout) {
+         on_free(layout.size());
+         // SAFETY: the caller's contract.
+-        unsafe { mimalloc::MiMalloc.dealloc(block, layout) }
++        unsafe { BackingAlloc.dealloc(block, layout) }
+     }
+     #[inline]
+     unsafe fn realloc(&self, block: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
+         // SAFETY: the caller's contract.
+-        let moved = unsafe { mimalloc::MiMalloc.realloc(block, layout, new_size) };
++        let moved = unsafe { BackingAlloc.realloc(block, layout, new_size) };
+         if !moved.is_null() {
+             on_free(layout.size());
+             on_alloc(new_size);
+diff --git a/crates/horizon-threads/src/allocator_stats.rs b/crates/horizon-threads/src/allocator_stats.rs
+index 7705fea..7c42622 100644
+--- a/crates/horizon-threads/src/allocator_stats.rs
++++ b/crates/horizon-threads/src/allocator_stats.rs
+@@ -1,5 +1,7 @@
+ //! The heap the program has in use in mimalloc, from its statistics.
++//! iOS uses the system heap and reports no mimalloc statistics.
+ 
++#[cfg(not(target_os = "ios"))]
+ /// The number after `"key":` on a line of mimalloc's JSON.
+ fn field(line: &str, key: &str) -> Option<usize> {
+     let from = line.find(&format!("\"{key}\":"))? + key.len() + 3;
+@@ -12,6 +14,7 @@ fn field(line: &str, key: &str) -> Option<usize> {
+ }
+ 
+ /// Bytes of the pages `malloc_bins` has in use, plus the huge blocks `malloc_huge` counts by size.
++#[cfg(not(target_os = "ios"))]
+ fn in_use(json: &str) -> Option<usize> {
+     let huge = json.lines().find(|l| l.contains("\"malloc_huge\":"))?;
+     let bins = json.split("\"malloc_bins\"").nth(1)?;
+@@ -23,6 +26,7 @@ fn in_use(json: &str) -> Option<usize> {
+     Some(total)
+ }
+ 
++#[cfg(not(target_os = "ios"))]
+ fn stats_json() -> Option<String> {
+     // SAFETY: a null buffer asks mimalloc for one of its own, freed below with its `mi_free`.
+     let raw = unsafe { libmimalloc_sys::mi_stats_get_json(0, std::ptr::null_mut()) };
+@@ -39,11 +43,18 @@ fn stats_json() -> Option<String> {
+ }
+ 
+ /// The bytes of the pages holding allocations now: the heap in use, counting each page whole.
++#[cfg(not(target_os = "ios"))]
+ pub fn live_bytes() -> Option<usize> {
+     in_use(&stats_json()?)
+ }
+ 
+-#[cfg(test)]
++/// The system heap does not expose mimalloc's page statistics.
++#[cfg(target_os = "ios")]
++pub fn live_bytes() -> Option<usize> {
++    None
++}
++
++#[cfg(all(test, not(target_os = "ios")))]
+ mod tests {
+     use super::*;
+ 
+diff --git a/crates/horizon-threads/src/heap_census.rs b/crates/horizon-threads/src/heap_census.rs
+index b3a4222..ba3909a 100644
+--- a/crates/horizon-threads/src/heap_census.rs
++++ b/crates/horizon-threads/src/heap_census.rs
+@@ -183,9 +183,9 @@ pub fn census() -> Vec<(&'static str, isize)> {
+     by_name
+ }
+ 
+-#[cfg(not(miri))]
++#[cfg(not(any(miri, target_os = "ios")))]
+ use mimalloc::MiMalloc as BackingAlloc;
+-#[cfg(miri)]
++#[cfg(any(miri, target_os = "ios"))]
+ use std::alloc::System as BackingAlloc;
+ 
+ /// mimalloc with a tag in front of each block (see the module).
+diff --git a/crates/horizon-threads/src/lib.rs b/crates/horizon-threads/src/lib.rs
+index 5328a4f..a070f69 100644
+--- a/crates/horizon-threads/src/lib.rs
++++ b/crates/horizon-threads/src/lib.rs
+@@ -540,9 +540,16 @@ pub fn catch_stop_signals() {}
+ /// On Linux it samples allocations while a capture runs (`heap_sample`).
+ #[cfg(all(target_os = "linux", not(feature = "test-allocation-count")))]
+ pub type Allocator = heap_sample::SamplingAllocator;
+-#[cfg(all(not(target_os = "linux"), not(feature = "test-allocation-count")))]
++#[cfg(all(
++    not(target_os = "linux"),
++    not(target_os = "ios"),
++    not(feature = "test-allocation-count")
++))]
+ pub type Allocator = mimalloc::MiMalloc;
+-/// The game's mimalloc allocator.
++/// iOS has no mimalloc build; the system heap is the game's allocator there.
++#[cfg(all(target_os = "ios", not(feature = "test-allocation-count")))]
++pub type Allocator = std::alloc::System;
++/// The game's allocator.
+ #[cfg(not(feature = "test-allocation-count"))]
+ pub const ALLOCATOR: Allocator = Allocator {};
+ 
+@@ -575,6 +582,7 @@ pub fn heap_tag(name: &'static str) -> Option<heap_census::Tag> {
+ 
+ /// `mi_option_purge_delay` in mimalloc.h (index 15 in v2 and v3); the bindings
+ /// don't name it.
++#[cfg(not(target_os = "ios"))]
+ const PURGE_DELAY: libmimalloc_sys::mi_option_t = 15;
+ /// `mi_option_allow_thp` in mimalloc.h (index 43 in v3); unnamed in the bindings too.
+ #[cfg(target_os = "linux")]
+@@ -591,37 +599,30 @@ const ALLOW_THP: libmimalloc_sys::mi_option_t = 43;
+ /// 64 KiB mimalloc page in it is used: in a world at render distance 12 the
+ /// game held 200 MiB more that way, at the same load time and frame rate.
+ pub fn configure_allocator() {
+-    // SAFETY: sets one integer option, which mimalloc reads at each purge.
+-    unsafe {
+-        libmimalloc_sys::mi_option_set(PURGE_DELAY, 0);
+-    }
+-    #[cfg(target_os = "linux")]
+-    // SAFETY: an integer option mimalloc reads at each new mapping, and a prctl
+-    // that only sets this process's flag; the kernel reads it on each page fault,
+-    // so the arenas mapped before `main` take small pages from now on too.
+-    unsafe {
+-        libmimalloc_sys::mi_option_set(ALLOW_THP, 0);
+-        libc::prctl(libc::PR_SET_THP_DISABLE, 1, 0, 0, 0);
++    #[cfg(not(target_os = "ios"))]
++    {
++        // SAFETY: sets one integer option, which mimalloc reads at each purge.
++        unsafe {
++            libmimalloc_sys::mi_option_set(PURGE_DELAY, 0);
++        }
++        #[cfg(target_os = "linux")]
++        // SAFETY: an integer option mimalloc reads at each new mapping, and a prctl
++        // that only sets this process's flag; the kernel reads it on each page fault,
++        // so the arenas mapped before `main` take small pages from now on too.
++        unsafe {
++            libmimalloc_sys::mi_option_set(ALLOW_THP, 0);
++            libc::prctl(libc::PR_SET_THP_DISABLE, 1, 0, 0, 0);
++        }
+     }
+ }
+ 
+ /// The bytes the allocator has committed now and at its peak (mimalloc's
+ /// process info), for `horizon-ctl memory`.
+ pub fn allocator_commit() -> (usize, usize) {
+-    let mut info = [0usize; 8];
+-    let [
+-        elapsed,
+-        user,
+-        system,
+-        rss,
+-        peak_rss,
+-        commit,
+-        peak_commit,
+-        faults,
+-    ] = &mut info;
+-    // SAFETY: writes eight integers through pointers to them.
+-    unsafe {
+-        libmimalloc_sys::mi_process_info(
++    #[cfg(not(target_os = "ios"))]
++    {
++        let mut info = [0usize; 8];
++        let [
+             elapsed,
+             user,
+             system,
+@@ -630,9 +631,26 @@ pub fn allocator_commit() -> (usize, usize) {
+             commit,
+             peak_commit,
+             faults,
+-        );
++        ] = &mut info;
++        // SAFETY: writes eight integers through pointers to them.
++        unsafe {
++            libmimalloc_sys::mi_process_info(
++                elapsed,
++                user,
++                system,
++                rss,
++                peak_rss,
++                commit,
++                peak_commit,
++                faults,
++            );
++        }
++        (info[5], info[6])
++    }
++    #[cfg(target_os = "ios")]
++    {
++        (0, 0)
+     }
+-    (info[5], info[6])
+ }
+ 
+ /// Give back to the OS the memory the allocator holds free, after something
+@@ -640,6 +658,7 @@ pub fn allocator_commit() -> (usize, usize) {
+ /// native libraries still use: glibc keeps freed pages in the arena of the
+ /// thread that allocated them, and macOS in its zones until memory runs short.
+ pub fn release_free_memory() {
++    #[cfg(not(target_os = "ios"))]
+     // SAFETY: frees only pages no allocation uses (this thread's heap, shared arenas).
+     unsafe {
+         libmimalloc_sys::mi_collect(true);
+diff --git a/crates/horizon-mod-wasm/Cargo.toml b/crates/horizon-mod-wasm/Cargo.toml
+--- a/crates/horizon-mod-wasm/Cargo.toml
++++ b/crates/horizon-mod-wasm/Cargo.toml
+@@ -46,6 +46,8 @@
+ # Synthetic points are opt-in for the listener matrix only. Dev-dependencies
+ # would unify them into every integration test's game layout.
+ [features]
++# Build the host release verifier with the same interpreter target as iOS.
++release-verifier = []
+ # Test instrumentation only; does not alter Wire layout.
+ test-copy-probe = []
+ runtime-fixture = []
+diff --git a/crates/horizon-mod-wasm/src/standard_library.rs b/crates/horizon-mod-wasm/src/standard_library.rs
+new file mode 100644
+--- /dev/null
++++ b/crates/horizon-mod-wasm/src/standard_library.rs
+@@ -0,0 +1,230 @@
++//! Standard-library discovery shared by the installed loader and release verifier.
++use crate::{Loaded, Refusal, WasmPackage, module_cache};
++use sha2::{Digest, Sha256};
++use std::collections::BTreeSet;
++use std::path::{Path, PathBuf};
++
++pub struct Member {
++    pub path: PathBuf,
++    pub bytes: Vec<u8>,
++    pub sha256: String,
++}
++
++#[derive(Default)]
++pub struct Inventory {
++    pub members: Vec<Member>,
++    pub diagnostics: Vec<String>,
++}
++
++impl Inventory {
++    /// Always inspect both the directory and the legacy sibling file.
++    pub fn read(directory: &Path, legacy: &Path) -> Self {
++        let mut inventory = Self::default();
++        let mut paths = Vec::new();
++        inventory.diagnostics.push(format!(
++            "search {} and {}",
++            directory.display(),
++            legacy.display()
++        ));
++        match std::fs::read_dir(directory) {
++            Ok(entries) => {
++                for entry in entries {
++                    match entry {
++                        Ok(entry) if entry.path().extension().is_some_and(|ext| ext == "wasm") => {
++                            paths.push(entry.path())
++                        }
++                        Ok(_) => {}
++                        Err(error) => inventory
++                            .diagnostics
++                            .push(format!("read directory {}: {error}", directory.display())),
++                    }
++                }
++            }
++            Err(error) => inventory
++                .diagnostics
++                .push(format!("read directory {}: {error}", directory.display())),
++        }
++        paths.sort();
++        paths.push(legacy.to_owned());
++        let manifest_path = directory.join("manifest.json");
++        let manifest = match std::fs::read(&manifest_path) {
++            Ok(bytes) => match serde_json::from_slice::<serde_json::Value>(&bytes) {
++                Ok(value) => Some(value),
++                Err(error) => {
++                    inventory.diagnostics.push(format!(
++                        "invalid manifest {}: {error}",
++                        manifest_path.display()
++                    ));
++                    None
++                }
++            },
++            Err(error) => {
++                inventory.diagnostics.push(format!(
++                    "read manifest {}: {error}",
++                    manifest_path.display()
++                ));
++                None
++            }
++        };
++        let mut hashes = BTreeSet::new();
++        for path in paths {
++            let bytes = match std::fs::read(&path) {
++                Ok(bytes) => bytes,
++                Err(error) => {
++                    inventory
++                        .diagnostics
++                        .push(format!("read {}: {error}", path.display()));
++                    continue;
++                }
++            };
++            let sha256 = format!("{:x}", Sha256::digest(&bytes));
++            if path != legacy {
++                let expected = manifest
++                    .as_ref()
++                    .and_then(|value| value["members"].as_array())
++                    .and_then(|members| {
++                        members.iter().find(|member| {
++                            path.file_name().and_then(|name| name.to_str())
++                                == member["file"].as_str()
++                        })
++                    })
++                    .and_then(|member| member["sha256"].as_str());
++                if let Some(expected) = expected
++                    && expected != sha256
++                {
++                    inventory.diagnostics.push(format!(
++                        "SHA-256 mismatch {}: expected {expected}, got {sha256}",
++                        path.display()
++                    ));
++                    continue;
++                }
++            }
++            if let Err(error) = wasmparser::Validator::new().validate_all(&bytes) {
++                inventory
++                    .diagnostics
++                    .push(format!("invalid wasm {}: {error}", path.display()));
++                continue;
++            }
++            if !hashes.insert(sha256.clone()) {
++                inventory
++                    .diagnostics
++                    .push(format!("duplicate {} sha256={sha256}", path.display()));
++                continue;
++            }
++            inventory
++                .diagnostics
++                .push(format!("candidate {} sha256={sha256}", path.display()));
++            inventory.members.push(Member {
++                path,
++                bytes,
++                sha256,
++            });
++        }
++        inventory
++    }
++
++    pub(crate) fn installed() -> Self {
++        match std::env::current_exe() {
++            Ok(exe) => Self::read(
++                &exe.with_file_name("horizon-wasm-std"),
++                &exe.with_file_name("horizon-wasm-std.wasm"),
++            ),
++            Err(error) => Self {
++                diagnostics: vec![format!("current executable path: {error}")],
++                ..Self::default()
++            },
++        }
++    }
++
++    pub(crate) fn load(
++        &mut self,
++        packages: Vec<WasmPackage>,
++        cache: Option<&module_cache::ModuleCache>,
++        memory_cap_mib: u32,
++        side: horizon_mod_package::manifest::Side,
++    ) -> Loaded {
++        if self.members.is_empty() {
++            let why = Refusal::Runtime(format!(
++                "wasm standard library unavailable | {}",
++                self.diagnostics.join(" | ")
++            ));
++            return Loaded {
++                refused: packages
++                    .into_iter()
++                    .map(|package| (package.manifest.id, why.clone()))
++                    .collect(),
++                ..Loaded::default()
++            };
++        }
++        let members: Vec<_> = self
++            .members
++            .iter()
++            .map(|member| member.bytes.as_slice())
++            .collect();
++        let names: Vec<_> = self
++            .members
++            .iter()
++            .map(|member| format!("{} sha256={}", member.path.display(), member.sha256))
++            .collect();
++        crate::load_with_cache_multi(
++            &members,
++            &names,
++            packages,
++            cache,
++            memory_cap_mib,
++            side,
++            &mut self.diagnostics,
++        )
++    }
++
++    /// Uses the production dependency grouping, linker and API subscription checks.
++    pub fn load_packages(&mut self, packages: Vec<WasmPackage>) -> Loaded {
++        self.load(
++            packages,
++            None,
++            horizon_mod_package::manifest::MAX_WASM_MEMORY_MIB,
++            horizon_mod_package::manifest::Side::Both,
++        )
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    #[test]
++    fn reads_legacy_after_directory_and_deduplicates_bytes() {
++        let root = tempfile::tempdir().unwrap();
++        let directory = root.path().join("horizon-wasm-std");
++        let legacy = root.path().join("horizon-wasm-std.wasm");
++        std::fs::create_dir(&directory).unwrap();
++        std::fs::write(directory.join("a.wasm"), b"corrupt").unwrap();
++        std::fs::write(directory.join("b.wasm"), b"\0asm\x01\0\0\0").unwrap();
++        std::fs::write(&legacy, b"\0asm\x01\0\0\0").unwrap();
++        let inventory = Inventory::read(&directory, &legacy);
++        assert_eq!(inventory.members.len(), 1);
++        assert!(
++            inventory
++                .diagnostics
++                .iter()
++                .any(|line| line.contains("invalid wasm"))
++        );
++        assert!(
++            inventory
++                .diagnostics
++                .iter()
++                .any(|line| line.contains("duplicate"))
++        );
++        std::fs::remove_dir_all(&directory).unwrap();
++        assert_eq!(Inventory::read(&directory, &legacy).members.len(), 1);
++        std::fs::remove_file(&legacy).unwrap();
++        let inventory = Inventory::read(&directory, &legacy);
++        assert!(inventory.members.is_empty());
++        assert!(
++            inventory
++                .diagnostics
++                .iter()
++                .any(|line| line.contains("read directory"))
++        );
++    }
++}
+diff --git a/crates/horizon-mod-wasm/src/bin/nclr-wasm-verify.rs b/crates/horizon-mod-wasm/src/bin/nclr-wasm-verify.rs
+new file mode 100644
+--- /dev/null
++++ b/crates/horizon-mod-wasm/src/bin/nclr-wasm-verify.rs
+@@ -0,0 +1,112 @@
++//! Release checks through the production loader, with Pulley as on iOS.
++use horizon_mod_package::manifest::Package;
++use horizon_mod_wasm::{WasmPackage, link, standard_library::Inventory};
++use std::path::Path;
++
++fn verify(args: &[String]) -> Result<(), String> {
++    let directory = args
++        .first()
++        .ok_or("usage: nclr-wasm-verify std-directory [--legacy file] [package.hmod ...]")?;
++    let mut load_only = false;
++    let mut packages = Vec::new();
++    let mut infos = Vec::new();
++    let mut legacy = Path::new(directory).with_file_name("horizon-wasm-std.wasm");
++    let mut paths = args[1..].iter();
++    while let Some(path) = paths.next() {
++        if path == "--load-only" {
++            load_only = true;
++            continue;
++        }
++        if path == "--legacy" {
++            legacy = paths.next().ok_or("--legacy needs a file")?.into();
++            continue;
++        }
++        let path = Path::new(path);
++        let package =
++            Package::read(path).map_err(|error| format!("{}: {error}", path.display()))?;
++        let module = package
++            .wasm(path)
++            .map_err(|error| format!("{}: {error}", path.display()))?;
++        let manifest = package.manifest;
++        infos.push(mod_api::PackageInfo::new(
++            manifest.id.clone(),
++            manifest.version.clone(),
++            mod_api::PackageKind::Code,
++            mod_api::Side::Both,
++            vec![manifest.id.clone()],
++            Vec::new(),
++        ));
++        packages.push(WasmPackage { manifest, module });
++    }
++    let mut inventory = Inventory::read(Path::new(directory), &legacy);
++    for line in &inventory.diagnostics {
++        println!("{line}");
++    }
++    if inventory.members.is_empty() {
++        return Err("no valid standard-library candidates".into());
++    }
++    let mut config = wasmtime::Config::new();
++    config
++        .target("pulley64")
++        .map_err(|error| error.to_string())?;
++    config.wasm_threads(false).shared_memory(false);
++    let engine = wasmtime::Engine::new(&config).map_err(|error| error.to_string())?;
++    if !load_only {
++        let mut expected = std::fs::read_dir(directory)
++            .map_err(|error| error.to_string())?
++            .filter_map(Result::ok)
++            .map(|entry| entry.path())
++            .filter(|path| path.extension().is_some_and(|ext| ext == "wasm"))
++            .collect::<Vec<_>>();
++        if legacy.is_file() {
++            expected.push(legacy.clone());
++        }
++        for path in expected {
++            let bytes = std::fs::read(&path).map_err(|error| error.to_string())?;
++            wasmparser::Validator::new()
++                .validate_all(&bytes)
++                .map_err(|error| format!("invalid wasm {}: {error}", path.display()))?;
++            link::Group::link(
++                &engine,
++                &[link::Member {
++                    name: "libstd.so",
++                    module: &bytes,
++                }],
++            )
++            .map_err(|error| format!("{}: {error}", path.display()))?;
++            println!("shared-library link passed {}", path.display());
++        }
++    }
++    if !packages.is_empty() {
++        let loaded = inventory.load_packages(packages);
++        for line in &inventory.diagnostics {
++            println!("{line}");
++        }
++        if !loaded.refused.is_empty() {
++            return Err(format!("package load refused: {:?}", loaded.refused));
++        }
++        loaded
++            .initialize(&infos)
++            .map_err(|errors| format!("package initialization refused: {errors:?}"))?;
++        println!(
++            "package linking, API and initialization passed for {} packages",
++            loaded.mods.len()
++        );
++    }
++    Ok(())
++}
++
++fn main() {
++    let args: Vec<_> = std::env::args().skip(1).collect();
++    let result = std::thread::scope(|scope| {
++        horizon_guest_stack::builder()
++            .spawn_scoped(scope, || verify(&args))
++            .expect("verifier guest stack")
++            .join()
++            .expect("verifier thread")
++    });
++    if let Err(error) = result {
++        eprintln!("WASM verification failed: {error}");
++        std::process::exit(1);
++    }
++}
+diff --git a/crates/horizon-world/src/fluid_definitions.rs b/crates/horizon-world/src/fluid_definitions.rs
+index b1ef89e..c2dbf14 100644
+--- a/crates/horizon-world/src/fluid_definitions.rs
++++ b/crates/horizon-world/src/fluid_definitions.rs
+@@ -33,6 +33,53 @@ pub struct FluidDefinition {
+ }
+ 
+ /// Decode the full export against the same registry; never publish a partial table.
++/// The pinned version's five built-in fluids, for a resource tree whose
++/// exporter predates the `fluid_state_definitions` export.
++fn vanilla_fluid_definitions() -> serde_json::Value {
++    serde_json::json!({
++        "fluid_state_definitions": {
++            "minecraft:empty": {
++                "properties": {},
++                "default": { "id": "minecraft:empty" }
++            },
++            "minecraft:flowing_water": {
++                "properties": {
++                    "falling": ["true", "false"],
++                    "level": ["1", "2", "3", "4", "5", "6", "7", "8"]
++                },
++                "default": {
++                    "properties": { "level": "1", "falling": "true" },
++                    "id": "minecraft:flowing_water"
++                }
++            },
++            "minecraft:water": {
++                "properties": { "falling": ["true", "false"] },
++                "default": {
++                    "properties": { "falling": "true" },
++                    "id": "minecraft:water"
++                }
++            },
++            "minecraft:flowing_lava": {
++                "properties": {
++                    "falling": ["true", "false"],
++                    "level": ["1", "2", "3", "4", "5", "6", "7", "8"]
++                },
++                "default": {
++                    "properties": { "level": "1", "falling": "true" },
++                    "id": "minecraft:flowing_lava"
++                }
++            },
++            "minecraft:lava": {
++                "properties": { "falling": ["true", "false"] },
++                "default": {
++                    "properties": { "falling": "true" },
++                    "id": "minecraft:lava"
++                }
++            }
++        }
++    })
++}
++
+ pub fn load(
+     value: &serde_json::Value,
+     fluids: &[&str],
+@@ -49,6 +96,19 @@ pub fn load(
+             FluidDefinitionLoadError::Invalid,
+         )
+     };
++    // A resource tree prepared before the fluid export has no table. The five
++    // vanilla fluids are fixed registry data; folding them in lets an older
++    // (already transferred) resource tree run without re-preparing 250 MB.
++    let synthesized;
++    let value = if value.get("fluid_state_definitions").is_some() {
++        value
++    } else {
++        log::warn!(
++            "Horizon: fluid_state_definitions missing; using the built-in vanilla fluids"
++        );
++        synthesized = vanilla_fluid_definitions();
++        &synthesized
++    };
+     let entries = value
+         .get("fluid_state_definitions")
+         .ok_or_else(|| {

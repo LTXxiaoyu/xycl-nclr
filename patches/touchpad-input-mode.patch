@@ -1,0 +1,214 @@
+diff --git a/crates/horizon-client/src/entry.rs b/crates/horizon-client/src/entry.rs
+index b20da24..050e91c 100644
+--- a/crates/horizon-client/src/entry.rs
++++ b/crates/horizon-client/src/entry.rs
+@@ -58,7 +58,10 @@ pub fn prepare() -> Startup {
+ static IOS_MOTION: std::sync::Mutex<[f64; 2]> = std::sync::Mutex::new([0.0; 2]);
+ 
+ #[cfg(target_os = "ios")]
+-static IOS_HARDWARE_INPUT: AtomicBool = AtomicBool::new(false);
++static IOS_HARDWARE_ATTACHED: AtomicBool = AtomicBool::new(false);
++
++#[cfg(target_os = "ios")]
++static IOS_KEYBOARD_MOUSE_ACTIVE: AtomicBool = AtomicBool::new(false);
+ 
+ #[cfg(target_os = "ios")]
+ static IOS_HARDWARE_MOUSE: AtomicBool = AtomicBool::new(false);
+@@ -81,13 +84,31 @@ pub(crate) fn take_ios_motion() -> [f64; 2] {
+ 
+ #[cfg(target_os = "ios")]
+ pub fn set_ios_hardware_input(attached: bool, mouse: bool) {
+-    IOS_HARDWARE_INPUT.store(attached, Ordering::SeqCst);
++    IOS_HARDWARE_ATTACHED.store(attached, Ordering::SeqCst);
+     IOS_HARDWARE_MOUSE.store(attached && mouse, Ordering::SeqCst);
++    if !attached {
++        note_ios_touch_input();
++    }
++}
++
++/// Called by the shell for real GameController events. Connection and
++/// cursor initialization are handled separately from gameplay input.
++#[cfg(target_os = "ios")]
++pub fn note_ios_keyboard_mouse_input() {
++    if IOS_HARDWARE_ATTACHED.load(Ordering::SeqCst) {
++        IOS_KEYBOARD_MOUSE_ACTIVE.store(true, Ordering::SeqCst);
++    }
++}
++
++#[cfg(target_os = "ios")]
++pub(crate) fn note_ios_touch_input() {
++    IOS_KEYBOARD_MOUSE_ACTIVE.store(false, Ordering::SeqCst);
+ }
+ 
+ #[cfg(target_os = "ios")]
+-pub(crate) fn ios_hardware_input() -> bool {
+-    IOS_HARDWARE_INPUT.load(Ordering::SeqCst)
++pub(crate) fn ios_keyboard_mouse_active() -> bool {
++    IOS_HARDWARE_ATTACHED.load(Ordering::SeqCst)
++        && IOS_KEYBOARD_MOUSE_ACTIVE.load(Ordering::SeqCst)
+ }
+ 
+ #[cfg(target_os = "ios")]
+diff --git a/crates/horizon-client/src/game.rs b/crates/horizon-client/src/game.rs
+index d953278..822f82f 100644
+--- a/crates/horizon-client/src/game.rs
++++ b/crates/horizon-client/src/game.rs
+@@ -1203,8 +1203,10 @@ struct Game<'a> {
+     pixel_inventory: Option<pixel_touch::InventoryTouch>,
+     /// The touch attack trigger was down at the last frame.
+     touch_attack_down: bool,
+-    /// A hardware keyboard or mouse is attached to the iOS launcher.
+-    ios_hardware_input: bool,
++    /// Whether the player is currently using the iOS keyboard/mouse controls.
++    ios_keyboard_mouse_mode: bool,
++    #[cfg(target_os = "ios")]
++    ios_direct_touches: HashSet<u64>,
+     #[cfg(target_os = "ios")]
+     ios_hardware_mouse: bool,
+     menu_escape_touch: Option<u64>,
+@@ -5383,7 +5385,7 @@ impl Game<'_> {
+             }
+             // A hardware mouse draws the system pointer itself: the game's own
+             // dot only doubles it (and used to sit somewhere else entirely).
+-            if !self.hardware_input_attached() {
++            if !crate::entry::ios_hardware_mouse() {
+                 let (x, y) = self.cursor;
+                 batch.fill(&self.gui.atlas, x - 3.0, y - 3.0, 6.0, 6.0, rgba(0, 0, 0, 190));
+                 batch.fill(&self.gui.atlas, x - 2.0, y - 2.0, 4.0, 4.0, rgba(255, 255, 255, 230));
+@@ -9083,6 +9085,12 @@ impl Game<'_> {
+             self.pad_radial_cancel();
+         }
+         if let WindowEvent::Focused(false) = &event {
++            #[cfg(target_os = "ios")]
++            {
++                self.ios_direct_touches.clear();
++                crate::entry::note_ios_touch_input();
++                self.set_ios_keyboard_mouse_mode(event_loop, false);
++            }
+             self.reset_touchpad_context(event_loop, None);
+             self.modifiers = winit::keyboard::ModifiersState::empty();
+             self.physical_keys.clear();
+@@ -10347,18 +10355,10 @@ impl Game<'_> {
+                     self.sync_ime();
+                     #[cfg(target_os = "ios")]
+                     {
+-                        let attached = crate::entry::ios_hardware_input();
+-                        if attached != self.ios_hardware_input {
+-                            self.ios_hardware_input = attached;
+-                            self.touch.set_touchpad_hardware_mode(attached);
+-                            if self.default_touch_ui_hidden() {
+-                                self.touch.clear();
+-                                self.clear_pixel_touch();
+-                                self.pixel_inventory = None;
+-                                self.pad.inject_state(Default::default());
+-                                self.reset_touchpad_context(event_loop, None);
+-                            }
+-                        }
++                        let keyboard_mouse = self.focused
++                            && self.ios_direct_touches.is_empty()
++                            && crate::entry::ios_keyboard_mouse_active();
++                        self.set_ios_keyboard_mouse_mode(event_loop, keyboard_mouse);
+                         let mouse = crate::entry::ios_hardware_mouse();
+                         if self.ios_hardware_mouse && !mouse {
+                             self.captured = false;
+@@ -10875,7 +10875,9 @@ impl<'a> Game<'a> {
+             touch_attack_down: false,
+             pixel_touch: Default::default(),
+             pixel_inventory: None,
+-            ios_hardware_input: false,
++            ios_keyboard_mouse_mode: false,
++            #[cfg(target_os = "ios")]
++            ios_direct_touches: HashSet::new(),
+             #[cfg(target_os = "ios")]
+             ios_hardware_mouse: false,
+             menu_escape_touch: None,
+diff --git a/crates/horizon-client/src/game/interface/pointer_capture.rs b/crates/horizon-client/src/game/interface/pointer_capture.rs
+index 9fed956..43ea9a1 100644
+--- a/crates/horizon-client/src/game/interface/pointer_capture.rs
++++ b/crates/horizon-client/src/game/interface/pointer_capture.rs
+@@ -8,13 +8,55 @@ fn studio_suppresses_focus_pause(replay_active: bool, freecam_active: bool) -> b
+ }
+ 
+ impl Game<'_> {
+-    /// Whether the iOS shell reports a hardware keyboard or mouse.
+-    pub(super) fn hardware_input_attached(&self) -> bool {
+-        self.ios_hardware_input
++    pub(super) fn keyboard_mouse_mode(&self) -> bool {
++        self.ios_keyboard_mouse_mode
+     }
+ 
+     pub(super) fn default_touch_ui_hidden(&self) -> bool {
+-        self.hardware_input_attached() && !self.touch.uses_launcher_keypad()
++        self.keyboard_mouse_mode() && !self.touch.uses_launcher_keypad()
++    }
++
++    #[cfg(target_os = "ios")]
++    pub(super) fn set_ios_keyboard_mouse_mode(
++        &mut self,
++        event_loop: &dyn EventLoopCtl,
++        active: bool,
++    ) {
++        if self.ios_keyboard_mouse_mode == active {
++            return;
++        }
++        self.ios_keyboard_mouse_mode = active;
++        self.touch.set_touchpad_hardware_mode(active);
++        if self.default_touch_ui_hidden() {
++            self.touch.clear();
++            self.clear_pixel_touch();
++            self.pixel_inventory = None;
++            self.pad.inject_state(Default::default());
++            self.reset_touchpad_context(event_loop, None);
++        }
++        log::info!("Horizon: iOS touch keyboard/mouse mode active={active}");
++    }
++
++    #[cfg(target_os = "ios")]
++    pub(super) fn track_ios_touch(
++        &mut self,
++        event_loop: &dyn EventLoopCtl,
++        touch: &winit::event::Touch,
++    ) {
++        use winit::event::TouchPhase;
++        match touch.phase {
++            TouchPhase::Started => {
++                self.ios_direct_touches.insert(touch.id as u64);
++                crate::entry::note_ios_touch_input();
++                self.set_ios_keyboard_mouse_mode(event_loop, false);
++            }
++            TouchPhase::Ended | TouchPhase::Cancelled => {
++                if self.ios_direct_touches.remove(&(touch.id as u64)) {
++                    crate::entry::note_ios_touch_input();
++                }
++            }
++            TouchPhase::Moved => {}
++        }
+     }
+ 
+     /// Whether a GUI owns touches: a screen, the title, a dialog, the sign
+diff --git a/crates/horizon-client/src/game/runtime/loading_screen.rs b/crates/horizon-client/src/game/runtime/loading_screen.rs
+index 6c790d3..03cb3cf 100644
+--- a/crates/horizon-client/src/game/runtime/loading_screen.rs
++++ b/crates/horizon-client/src/game/runtime/loading_screen.rs
+@@ -570,6 +570,8 @@ impl ApplicationHandler for App {
+                 );
+             }
+             if let App::Ready(game) = self {
++                #[cfg(target_os = "ios")]
++                game.host.track_ios_touch(event_loop, touch);
+                 if (game.host.gui_takes_touch()
+                     || (touch.phase != winit::event::TouchPhase::Started
+                         && game.host.touch.touchpad_contact_was_reset(touch.id as u64)))
+diff --git a/crates/horizon-client/src/game/runtime/pixel_touch.rs b/crates/horizon-client/src/game/runtime/pixel_touch.rs
+index 07724c2..357d225 100644
+--- a/crates/horizon-client/src/game/runtime/pixel_touch.rs
++++ b/crates/horizon-client/src/game/runtime/pixel_touch.rs
+@@ -233,7 +233,7 @@ impl Game<'_> {
+ 
+     pub(super) fn pixel_touch_crosshair(&self) -> bool {
+         !self.touch.settings.experimental_pixel_touch
+-            || self.hardware_input_attached()
++            || self.keyboard_mouse_mode()
+             || self.touch.crosshair()
+     }
+ }

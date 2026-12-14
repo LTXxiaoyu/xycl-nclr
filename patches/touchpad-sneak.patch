@@ -1,0 +1,334 @@
+diff --git a/crates/horizon-client-input/src/held.rs b/crates/horizon-client-input/src/held.rs
+index dce9b5f96cc5173a1b9c57b9407d7b03646728d8..f6f3f0d12396579e26d859f13e2aeeb9cde1a290 100644
+--- a/crates/horizon-client-input/src/held.rs
++++ b/crates/horizon-client-input/src/held.rs
+@@ -14,6 +14,8 @@ pub enum Source {
+     Keyboard,
+     Pad,
+     Touchpad,
++    /// The on-screen sneak and descend controls own their own hold.
++    TouchSneak,
+     /// `horizon-ctl`'s `key` and `mouse` and the agent commands that walk and click.
+     Agent,
+     /// A mod's `set_mapping_down`.
+@@ -28,6 +30,7 @@ impl Source {
+             Source::Agent => 4,
+             Source::Mod => 8,
+             Source::Touchpad => 16,
++            Source::TouchSneak => 32,
+         }
+     }
+ }
+@@ -96,6 +99,14 @@ impl HeldKeys {
+     pub fn remove(&mut self, key: &KeyCode) -> bool {
+         self.held.remove(key).is_some()
+     }
++    /// Clear the key's other owners, preserving a hold from `source`.
++    pub fn retain_source(&mut self, key: &KeyCode, source: Source) {
++        if self.held_by(key, source) {
++            self.held.insert(*key, source.bit());
++        } else {
++            self.remove(key);
++        }
++    }
+     pub fn clear(&mut self) {
+         self.held.clear();
+     }
+diff --git a/crates/horizon-client-render/src/touch.rs b/crates/horizon-client-render/src/touch.rs
+index 0c8c7cd5cb1bf55accb502e5d26d9e219ee903d0..90cc72b227dafc9110d39dade1ba4993ffe9e553 100644
+--- a/crates/horizon-client-render/src/touch.rs
++++ b/crates/horizon-client-render/src/touch.rs
+@@ -575,7 +575,9 @@ impl TouchControls {
+     }
+
+     fn extra_release(&mut self, index: usize) {
+-        if let Some(button) = self.settings.extra_buttons.get(index) {
++        if let Some(button) = self.settings.extra_buttons.get(index)
++            && button.label != "Shift"
++        {
+             self.key_events.push((button.label.clone(), false));
+         }
+     }
+@@ -610,13 +612,19 @@ impl TouchControls {
+                     self.extra_latched.insert(index);
+                     true
+                 };
+-                self.key_events.push((button.label.clone(), down));
++                if button.label != "Shift" {
++                    self.key_events.push((button.label.clone(), down));
++                }
+                 self.fingers.insert(id, (Role::Ignore, point));
+                 if swipe_through {
+                     self.swipe_fingers.insert(id);
+                 }
+             } else if !self.fingers.values().any(|(role, _)| matches!(role, Role::Extra(i) if *i == index)) {
+-                self.key_events.push((button.label.clone(), true));
++                if button.label == "Shift" {
++                    self.pending.set(Button::RightStick, true);
++                } else {
++                    self.key_events.push((button.label.clone(), true));
++                }
+                 self.fingers.insert(id, (Role::Extra(index), point));
+                 if swipe_through {
+                     self.swipe_fingers.insert(id);
+@@ -813,8 +821,12 @@ impl TouchControls {
+
+     /// Key or action presses for the game's key bindings since the last call.
+     pub fn extra_attack_held(&self) -> bool {
++        self.extra_held("MouseLeft")
++    }
++
++    fn extra_held(&self, label: &str) -> bool {
+         self.settings.extra_buttons.iter().enumerate().any(|(index, button)| {
+-            button.label == "MouseLeft" &&
++            button.label == label &&
+                 (self.extra_latched.contains(&index) || self.fingers.values().any(|(role, _)| {
+                     matches!(role, Role::Extra(active) if *active == index)
+                 }))
+@@ -924,6 +936,8 @@ impl TouchControls {
+     /// The controller state the fingers hold right now.
+     pub fn state(&self) -> PadState {
+         let mut state = PadState::default();
++        // A legacy keypad's Shift is the same gameplay action as built-in sneak.
++        state.set(Button::RightStick, self.extra_held("Shift"));
+         if self.settings.experimental_pixel_touch
+             && self.pixel_sneak_latched
+             && !self.vertical_movement
+@@ -1038,6 +1052,54 @@ mod pixel_sneak_tests {
+         controls.update(id, point, false, true);
+     }
+
++    #[test]
++    fn keypad_shift_feeds_sneak_instead_of_a_keyboard_modifier() {
++        let dir = tempfile::tempdir().unwrap();
++        for (mode, latched) in [("hold", false), ("toggle", true)] {
++            std::fs::write(
++                dir.path().join("keymap.json"),
++                format!(r#"{{"layout":{{"extra":{{"x":0.5,"y":0.5,"size":0.1}}}},
++                    "bindings":{{"extra":"Shift"}},"triggerModes":{{"extra":"{mode}"}}}}"#),
++            )
++            .unwrap();
++            let mut controls = TouchControls::load_ios_controller(Some(dir.path()), Some("keypad"));
++            controls.viewport(844, 390);
++            let shift = [0.5, 0.5];
++            controls.update(1, shift, true, false);
++            assert!(controls.poll_state().held(Button::RightStick));
++            assert!(controls.poll_state().held(Button::RightStick));
++            controls.update(1, shift, false, true);
++            assert_eq!(controls.poll_state().held(Button::RightStick), latched);
++            assert!(controls.key_events().is_empty());
++            controls.clear();
++            assert!(!controls.poll_state().held(Button::RightStick));
++        }
++    }
++
++    #[test]
++    fn touchpad_descent_is_held_until_release_in_both_movement_modes() {
++        let dir = tempfile::tempdir().unwrap();
++        for movement in ["dpad", "joystick"] {
++            std::fs::write(
++                dir.path().join("touchpad.json"),
++                format!(r#"{{"version":1,"movement":"{movement}"}}"#),
++            )
++            .unwrap();
++            let mut controls = TouchControls::load_ios_controller(Some(dir.path()), Some("touchpad"));
++            controls.viewport(844, 390);
++            for (flying, swimming) in [(true, false), (false, true)] {
++                controls.set_player_context(flying, swimming, false, false);
++                let down = controls.placement(Control::Sneak).center;
++                assert_eq!(controls.control_at(down), Some(Control::Sneak));
++                controls.update(1, down, true, false);
++                assert!(controls.poll_state().held(Button::RightStick));
++                assert!(controls.poll_state().held(Button::RightStick));
++                controls.update(1, down, false, true);
++                assert!(!controls.poll_state().held(Button::RightStick));
++            }
++        }
++    }
++
+     #[test]
+     fn pixel_sneak_double_tap_waits_for_both_releases() {
+         let mut controls = controls();
+diff --git a/crates/horizon-client/src/game/interface/pad/mod.rs b/crates/horizon-client/src/game/interface/pad/mod.rs
+index 9289a318552f9d1bcd7c5b22b1e7cb29928d671f..b4d2f5f601f9b8c30500ad37b9e7c9b8db509cb8 100644
+--- a/crates/horizon-client/src/game/interface/pad/mod.rs
++++ b/crates/horizon-client/src/game/interface/pad/mod.rs
+@@ -58,8 +58,9 @@ pub(super) struct Pads {
+     injected: PadState,
+     /// The virtual pad came from the on-screen touch controls, not a pad.
+     touch_input: bool,
+-    /// The sneak press came from the touch settings, which already latch it if requested.
++    /// The on-screen controls have already applied their own sneak trigger modes.
+     touch_sneak: bool,
++    touch_sneak_pressed_at: Option<u64>,
+     /// The virtual pad was in use at the last poll.
+     virtual_input: bool,
+     /// Buttons a `pad ... tap` releases at the next poll.
+@@ -287,8 +288,10 @@ impl Pads {
+     }
+
+     /// The on-screen touch controls' state, as the virtual pad's.
+-    pub(super) fn inject_state(&mut self, state: PadState) {
++    pub(super) fn inject_state(&mut self, mut state: PadState) {
+         self.touch_input = state != PadState::default();
++        self.touch_sneak = state.held(Button::RightStick);
++        state.set(Button::RightStick, false);
+         self.injected = state;
+     }
+     /// A replay's pad button, in place of `pad`'s line.
+@@ -385,6 +388,7 @@ impl Game<'_> {
+
+     /// Once per loop iteration: read the pads and act on button changes.
+     pub(super) fn poll_pads(&mut self, event_loop: &dyn EventLoopCtl) {
++        self.poll_touch_sneak();
+         self.pad.virtual_input = self.pad.injected != PadState::default();
+         let context = self.pad_context();
+         if let Some(old) = self.pad.context.filter(|old| *old != context) {
+@@ -520,6 +524,31 @@ impl Game<'_> {
+         self.pad_menu_frame(event_loop);
+     }
+
++    fn poll_touch_sneak(&mut self) {
++        let key = KeyCode::ShiftLeft;
++        let playing = self.screen == Screen::Playing
++            && self.focused
++            && self.title.is_none()
++            && !self.gui_takes_touch()
++            && !self.replay.playing();
++        if playing && self.pad.touch_sneak {
++            if !self.keys.held_by(&key, Source::TouchSneak) {
++                self.pad.touch_sneak_pressed_at = Some(self.ticks);
++                self.keys.press(key, Source::TouchSneak);
++                self.toggles.0[SNEAK].click();
++                if let Err(error) = self.key_pressed(key, key) {
++                    log::warn!("Horizon: touch sneak: {error}");
++                }
++            }
++        } else if !playing || self.pause || self.pad.touch_sneak_pressed_at != Some(self.ticks) {
++            // Keep a short tap down through one simulation tick.
++            if self.pad.touch_sneak_pressed_at.take().is_some() {
++                self.keys.release(&key, Source::TouchSneak);
++                self.sync_toggle(SNEAK);
++            }
++        }
++    }
++
+     fn pad_edge(&mut self, event_loop: &dyn EventLoopCtl, button: Button, down: bool) {
+         let ticking = self.title.is_none() && self.screen == Screen::Playing && !self.pause;
+         if down {
+@@ -682,28 +711,6 @@ impl Game<'_> {
+                 }
+                 Ok(())
+             }
+-            Route::Sneak
+-                if (down && self.pad.touch_input && self.pad.injected.held(Button::RightStick))
+-                    || (!down && self.pad.touch_sneak) =>
+-            {
+-                self.pad.touch_sneak = down;
+-                let screen_open = self.screen != Screen::Playing || self.title.is_some();
+-                let action = if down {
+-                    horizon_client_input::keymapping::KeyAction::Press
+-                } else {
+-                    horizon_client_input::keymapping::KeyAction::Release
+-                };
+-                self.toggles.key(SNEAK, action, screen_open, false);
+-                self.sync_toggle(SNEAK);
+-                if down && self.keys.held(Action::Sneak) {
+-                    self.keys.press(KeyCode::ShiftLeft, Source::Pad);
+-                    self.keys.release(&KeyCode::ShiftLeft, Source::Keyboard);
+-                }
+-                if down {
+-                    self.key_pressed(KeyCode::ShiftLeft, KeyCode::ShiftLeft)?;
+-                }
+-                Ok(())
+-            }
+             Route::Sneak
+                 if self.settings.controller.toggle_sneak && !self.settings.toggle_crouch =>
+             {
+diff --git a/crates/horizon-client/src/game/interface/pad/parity_tests.rs b/crates/horizon-client/src/game/interface/pad/parity_tests.rs
+index bc515b3f3da5546bca46f445f6b50be36e3dfc8c..d4a3283a1d28f7096631c9b77bb401bbc2fb9c28 100644
+--- a/crates/horizon-client/src/game/interface/pad/parity_tests.rs
++++ b/crates/horizon-client/src/game/interface/pad/parity_tests.rs
+@@ -89,6 +89,41 @@ fn pad_release(game: &mut Game, button: Button) {
+     game.pad_button(&NoEventLoop, button, false).unwrap();
+ }
+
++#[test]
++#[ignore = "requires HORIZON_TEST_RESOURCES"]
++fn touch_sneak_survives_modifier_healing_and_ignores_controller_bindings() {
++    playing(|game| {
++        game.focused = true;
++        game.settings.controller.bind("key.sneak", Some(Button::East));
++        game.settings.controller.enabled = false;
++        game.settings.toggle_crouch = true;
++        let shift = KeyCode::ShiftLeft;
++        let mut touch = PadState::default();
++        touch.set(Button::RightStick, true);
++        game.pad.inject_state(touch);
++        game.poll_pads(&NoEventLoop);
++        game.update_modifiers(Default::default());
++        game.heal_hold_latches();
++        assert!(game.keys.held(Action::Sneak));
++        assert!(!game.pad.injected.held(Button::RightStick));
++
++        game.pad.inject_state(PadState::default());
++        game.poll_pads(&NoEventLoop);
++        assert!(game.keys.held(Action::Sneak), "the tap reaches a game tick");
++        game.ticks += 1;
++        game.poll_pads(&NoEventLoop);
++        assert!(!game.keys.held(Action::Sneak));
++
++        game.mapped_key(shift, true, false, shift, Source::Keyboard).unwrap();
++        game.pad.inject_state(touch);
++        game.poll_pads(&NoEventLoop);
++        game.pad.inject_state(PadState::default());
++        game.ticks += 1;
++        game.poll_pads(&NoEventLoop);
++        assert!(game.keys.held(Action::Sneak), "the keyboard latch stays down");
++    });
++}
++
+ #[test]
+ #[ignore = "daily"]
+ fn a_keyboard_release_keeps_the_sneak_the_pad_went_on_to_hold() {
+diff --git a/crates/horizon-client/src/game/interface/play_input.rs b/crates/horizon-client/src/game/interface/play_input.rs
+index af701596e507a046a8a6c945b456e948945f35c2..b4ef4b597fdb37d76904a9319d1af2f518e7412b 100644
+--- a/crates/horizon-client/src/game/interface/play_input.rs
++++ b/crates/horizon-client/src/game/interface/play_input.rs
+@@ -54,6 +54,8 @@ impl Game<'_> {
+         let key = [KeyCode::ShiftLeft, KeyCode::ControlLeft][slot];
+         if self.toggles.is_down(slot) {
+             self.keys.insert(key);
++        } else if slot == SNEAK {
++            self.keys.retain_source(&key, Source::TouchSneak);
+         } else {
+             self.keys.remove(&key);
+         }
+@@ -176,7 +178,7 @@ impl Game<'_> {
+                     .translate_all(*physical)
+                     .contains(&Ok(key))
+             }),
+-            Source::Agent | Source::Mod => false,
++            Source::Agent | Source::Mod | Source::TouchSneak => false,
+         }
+     }
+     /// Apply a physical key to every mapping bound to it.
+@@ -328,6 +330,7 @@ impl Game<'_> {
+             self.toggles.screen_closed(options);
+         } else {
+             self.toggles.screen_opened(options);
++            self.keys.release(&KeyCode::ShiftLeft, Source::TouchSneak);
+         }
+         self.sync_toggle(0);
+         self.sync_toggle(1);
+@@ -418,7 +421,9 @@ impl Game<'_> {
+             return true;
+         }
+         match source {
+-            Source::Keyboard | Source::Agent | Source::Mod => self.input_holds(mapping),
++            Source::Keyboard | Source::Agent | Source::Mod | Source::TouchSneak => {
++                self.input_holds(mapping)
++            }
+             Source::Touchpad if self.input_holds(mapping)
+                 || button == MouseButton::Left && self.touch_attack_down => true,
+             Source::Pad | Source::Touchpad => {

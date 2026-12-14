@@ -1,0 +1,299 @@
+diff --git a/crates/horizon-mod-wasm/src/lib.rs b/crates/horizon-mod-wasm/src/lib.rs
+index 731641b..7d54ed9 100644
+--- a/crates/horizon-mod-wasm/src/lib.rs
++++ b/crates/horizon-mod-wasm/src/lib.rs
+@@ -121,12 +121,6 @@ pub enum Refusal {
+     PointLayout { built: u64, game: u64 },
+     /// The game has no shared Rust standard library beside its executable.
+     NoStd,
+-    /// The group's mods declare more memory (`wasm_memory_mib`) than this instance's cap.
+-    Memory {
+-        group: String,
+-        declared_mib: u32,
+-        cap_mib: u32,
+-    },
+     /// A running group trapped or exhausted a resource limit.
+     Stopped,
+     /// Another thread owns a group whose import is running native code.
+@@ -178,14 +172,6 @@ impl std::fmt::Display for Refusal {
+                 )
+             }
+             Self::NoStd => write!(f, "this game has no wasm standard library member"),
+-            Self::Memory {
+-                group,
+-                declared_mib,
+-                cap_mib,
+-            } => write!(
+-                f,
+-                "wasm group {group} declares {declared_mib} MiB of memory (wasm_memory_mib), above this instance's cap of {cap_mib} MiB (wasm.memory_cap_mib in horizon-mods.txt)"
+-            ),
+             Self::Stopped => write!(f, "stopped after a trap or resource limit"),
+             Self::Busy => write!(f, "its wasm group is busy"),
+         }
+@@ -710,25 +696,27 @@ pub fn load(std_member: &[u8], packages: Vec<WasmPackage>) -> Loaded {
+ }
+ 
+ /// A group's memory, in MiB: the largest any member declares, else 1 GiB, within the instance's
+-/// cap. A declaration above the cap refuses the group, naming it and both numbers.
+-fn group_memory(manifests: &[(&str, &Manifest)], cap_mib: u32) -> Result<u32, Refusal> {
+-    match manifests
++/// cap. A declaration above the cap is lowered to it, not refused: the cap is the group memory's
++/// hard maximum, and a guest that grows past it gets -1 from `memory.grow`, which a mod can
++/// handle, where a load-time refusal ends the whole group.
++fn group_memory(manifests: &[(&str, &Manifest)], cap_mib: u32) -> u32 {
++    let declared = manifests
+         .iter()
+         .filter_map(|(_, manifest)| manifest.wasm_memory_mib)
+-        .max()
+-    {
+-        Some(declared_mib) if declared_mib > cap_mib => Err(Refusal::Memory {
+-            group: manifests
++        .max();
++    if let Some(declared_mib) = declared.filter(|declared| *declared > cap_mib) {
++        log::warn!(
++            "wasm group {}: {declared_mib} MiB of memory declared (wasm_memory_mib), lowered to this instance's cap of {cap_mib} MiB (wasm.memory_cap_mib in horizon-mods.txt)",
++            manifests
+                 .iter()
+                 .map(|(_, manifest)| manifest.id.as_str())
+                 .collect::<Vec<_>>()
+-                .join("+"),
+-            declared_mib,
+-            cap_mib,
+-        }),
+-        Some(declared_mib) => Ok(declared_mib),
+-        None => Ok(runtime::DEFAULT_GROUP_MEMORY_MIB.min(cap_mib)),
++                .join("+")
++        );
+     }
++    declared
++        .unwrap_or(runtime::DEFAULT_GROUP_MEMORY_MIB)
++        .min(cap_mib)
+ }
+ 
+ fn load_with_cache(
+@@ -808,9 +796,13 @@ fn load_with_cache_multi(
+                 name: member.name,
+                 module: member.module,
+             }));
+-            let attempt = group_memory(&manifests, memory_cap_mib)
+-                .and_then(|memory_mib| WasmMod::instantiate(&engine, memory_mib, &members, cache))
+-                .and_then(|mods| check_subscriptions(mods, indices.len()));
++            let attempt = WasmMod::instantiate(
++                &engine,
++                group_memory(&manifests, memory_cap_mib),
++                &members,
++                cache,
++            )
++            .and_then(|mods| check_subscriptions(mods, indices.len()));
+             match attempt {
+                 Ok(mods) => {
+                     diagnostics.push(format!("group {} linked with {std_name}", names.join("+")));
+@@ -1147,42 +1139,21 @@ mod tests {
+         let library = declaring("big_lib", 'a', Some(2048));
+         let addon = declaring("addon", 'b', Some(1536));
+         let plain = declaring("plain", 'c', None);
+-        let group = |members: &[&WasmPackage]| -> Result<u32, Refusal> {
++        let group = |members: &[&WasmPackage]| -> u32 {
+             let manifests: Vec<_> = members.iter().map(|p| ("member", &p.manifest)).collect();
+             group_memory(&manifests, 4096)
+         };
+-        assert_eq!(group(&[&plain]).unwrap(), 1024);
+-        assert_eq!(group(&[&library, &addon, &plain]).unwrap(), 2048);
+-        assert_eq!(
+-            group_memory(&[("member", &plain.manifest)], 512).unwrap(),
+-            512
+-        );
++        assert_eq!(group(&[&plain]), 1024);
++        assert_eq!(group(&[&library, &addon, &plain]), 2048);
++        assert_eq!(group_memory(&[("member", &plain.manifest)], 512), 512);
+     }
+ 
+     #[test]
+-    fn a_declared_need_above_the_instance_cap_refuses_the_group_at_load_by_name() {
+-        let loaded = load_with_cache(
+-            b"",
+-            vec![
+-                declaring("big_lib", 'a', Some(2048)),
+-                package("addon", "1.0.0", "big_lib = \"1\"\n", 'b', "t", ""),
+-            ],
+-            None,
+-            1024,
+-            horizon_mod_package::manifest::Side::Both,
+-        );
+-        assert!(loaded.mods.is_empty());
+-        let mut refused: Vec<_> = loaded
+-            .refused
+-            .iter()
+-            .map(|(id, why)| format!("{id}: {why}"))
+-            .collect();
+-        refused.sort();
+-        let why = "wasm group big_lib+addon declares 2048 MiB of memory (wasm_memory_mib), above this instance's cap of 1024 MiB (wasm.memory_cap_mib in horizon-mods.txt)";
+-        assert_eq!(
+-            refused,
+-            [format!("addon: {why}"), format!("big_lib: {why}")]
+-        );
++    fn a_declared_need_above_the_instance_cap_is_lowered_to_the_cap() {
++        let library = declaring("big_lib", 'a', Some(2048));
++        let manifests = [("libbig_lib.so", &library.manifest)];
++        assert_eq!(group_memory(&manifests, 1024), 1024);
++        assert_eq!(group_memory(&manifests, 4096), 2048);
+     }
+ 
+     fn ids(packages: &[WasmPackage], groups: &[Vec<usize>]) -> Vec<Vec<String>> {
+diff --git a/crates/horizon-mod-wasm/src/link.rs b/crates/horizon-mod-wasm/src/link.rs
+index b7624e0..81b0dbb 100644
+--- a/crates/horizon-mod-wasm/src/link.rs
++++ b/crates/horizon-mod-wasm/src/link.rs
+@@ -41,6 +41,8 @@ pub enum LinkError {
+     Malformed { member: String, why: String },
+     /// The member asks for more memory or table than a group may have.
+     TooLarge { member: String },
++    /// The group's data and stack need more than the instance's wasm memory limit.
++    MemoryLimit { needed_mib: u64, limit_mib: u32 },
+     /// The member imports a function or address no member before it provides.
+     Unresolved { member: String, symbol: String },
+     /// Two members export one name.
+@@ -76,6 +78,13 @@ impl fmt::Display for LinkError {
+             Self::NoDylink { member } => write!(f, "{member}: not a shared module (no dylink.0)"),
+             Self::Malformed { member, why } => write!(f, "{member}: {why}"),
+             Self::TooLarge { member } => write!(f, "{member}: needs more memory than a group has"),
++            Self::MemoryLimit {
++                needed_mib,
++                limit_mib,
++            } => write!(
++                f,
++                "group: {needed_mib} MiB of data and stack, above this instance's wasm memory limit of {limit_mib} MiB (wasm.memory_cap_mib in horizon-mods.txt)"
++            ),
+             Self::Unresolved { member, symbol } => {
+                 write!(f, "{member}: imports {symbol}, which no earlier member has")
+             }
+@@ -141,23 +150,34 @@ pub struct Group<T: 'static = ()> {
+ impl Group<()> {
+     /// Links a group without host imports (useful for plain shared libraries).
+     pub fn link(engine: &Engine, members: &[Member<'_>]) -> Result<Self, LinkError> {
+-        Self::link_with(Store::new(engine, ()), members, |_, _, _| None)
++        Self::link_with_memory(engine, members, crate::runtime::DEFAULT_GROUP_MEMORY_MIB)
++    }
++
++    /// Links a group without host imports under an explicit memory limit.
++    pub fn link_with_memory(
++        engine: &Engine,
++        members: &[Member<'_>],
++        memory_mib: u32,
++    ) -> Result<Self, LinkError> {
++        Self::link_with(Store::new(engine, ()), members, memory_mib, |_, _, _| None)
+     }
+ }
+ 
+ impl<T: 'static> Group<T> {
+-    /// Links `members`, which must be in dependency order.
++    /// Links `members`, which must be in dependency order, under `memory_mib`'s limit.
+     pub fn link_with(
+         store: Store<T>,
+         members: &[Member<'_>],
++        memory_mib: u32,
+         host: impl FnMut(&mut Store<T>, &str, &str) -> Option<Extern>,
+     ) -> Result<Self, LinkError> {
+-        Self::link_cached_with(store, members, None, host)
++        Self::link_cached_with(store, members, memory_mib, None, host)
+     }
+ 
+     pub(crate) fn link_cached_with(
+         mut store: Store<T>,
+         members: &[Member<'_>],
++        memory_mib: u32,
+         cache: Option<&crate::module_cache::ModuleCache>,
+         mut host: impl FnMut(&mut Store<T>, &str, &str) -> Option<Extern>,
+     ) -> Result<Self, LinkError> {
+@@ -205,9 +225,21 @@ impl<T: 'static> Group<T> {
+             member: member.to_owned(),
+             why: format!("{why:#}"),
+         };
++        // A memory type with no maximum makes wasmtime reserve wasm32's whole 4 GiB address
++        // space for the group; on iOS that reservation itself can starve the process. The
++        // instance's limit is the memory's maximum, so a guest that grows past it gets -1 from
++        // `memory.grow` (recoverable inside the mod) instead of a load-time mmap failure.
++        let initial_pages = next.div_ceil(PAGE);
++        let limit_pages = u64::from(memory_mib) * ((1 << 20) / PAGE);
++        if initial_pages > limit_pages {
++            return Err(LinkError::MemoryLimit {
++                needed_mib: next.div_ceil(1 << 20),
++                limit_mib: memory_mib,
++            });
++        }
+         let memory = Memory::new(
+             &mut store,
+-            MemoryType::new(next.div_ceil(PAGE) as u32, None),
++            MemoryType::new(initial_pages as u32, Some(limit_pages as u32)),
+         )
+         .map_err(|e| load(e, "group"))?;
+         let table_len = table_next + got_funcs;
+diff --git a/crates/horizon-mod-wasm/src/module_cache_tests.rs b/crates/horizon-mod-wasm/src/module_cache_tests.rs
+index ae6acd9..bca208a 100644
+--- a/crates/horizon-mod-wasm/src/module_cache_tests.rs
++++ b/crates/horizon-mod-wasm/src/module_cache_tests.rs
+@@ -360,6 +360,7 @@ fn group_linker_uses_cache_and_programmatic_linking_leaves_it_empty() {
+             let mut group = Group::link_cached_with(
+                 Store::new(&engine, ()),
+                 &members,
++                crate::runtime::DEFAULT_GROUP_MEMORY_MIB,
+                 Some(&cache),
+                 |_, _, _| None,
+             )
+diff --git a/crates/horizon-mod-wasm/src/runtime.rs b/crates/horizon-mod-wasm/src/runtime.rs
+index 932545a..8842141 100644
+--- a/crates/horizon-mod-wasm/src/runtime.rs
++++ b/crates/horizon-mod-wasm/src/runtime.rs
+@@ -910,7 +910,7 @@ impl WasmMod {
+         store.limiter(|state| &mut state.limits);
+         store.set_epoch_deadline(horizon_mod_runtime::MAX_GUEST_CALL_BUDGET_MILLIS);
+         let mut armed = false;
+-        let mut group = Group::link_cached_with(store, members, cache, |store, module, name| {
++        let mut group = Group::link_cached_with(store, members, memory_mib, cache, |store, module, name| {
+             // Compilation is not guest execution and must not consume its load deadline.
+             if !armed {
+                 store.set_epoch_deadline(horizon_mod_runtime::MAX_GUEST_CALL_BUDGET_MILLIS);
+diff --git a/crates/horizon-mod-wasm/tests/link.rs b/crates/horizon-mod-wasm/tests/link.rs
+index a66aa29..539a0d6 100644
+--- a/crates/horizon-mod-wasm/tests/link.rs
++++ b/crates/horizon-mod-wasm/tests/link.rs
+@@ -369,5 +369,39 @@ fn self_got_private_function_does_not_bind_an_earlier_public_function() {
+     })
+ }
+ 
++/// A member that grows the group memory by the pages it is asked for.
++const GROWER: &str = r#"(module
++  (@custom "dylink.0" "\01\04\00\00\00\00")
++  (import "env" "memory" (memory 1))
++  (func (export "grow") (param i32) (result i32)
++    (memory.grow (local.get 0))))"#;
++
++#[test]
++fn a_group_memory_stops_growing_at_its_instance_limit() {
++    crate::test_stack::on_guest_stack(|| {
++        let module = bytes(GROWER);
++        // The group starts at the 256 KiB shadow stack: 4 pages. 8 MiB is 128 pages, so a grow
++        // to 104 pages fits, and one past the limit is refused inside the guest.
++        let mut group = Group::link_with_memory(
++            &engine(),
++            &[Member {
++                name: "grower",
++                module: &module,
++            }],
++            8,
++        )
++        .unwrap();
++        let mut out = [Val::I32(0)];
++        group
++            .call("grower", "grow", &[Val::I32(100)], &mut out)
++            .unwrap();
++        assert_eq!(out[0].unwrap_i32(), 4);
++        group
++            .call("grower", "grow", &[Val::I32(1024)], &mut out)
++            .unwrap();
++        assert_eq!(out[0].unwrap_i32(), -1);
++    })
++}
++
+ #[path = "../src/test_stack.rs"]
+ mod test_stack;

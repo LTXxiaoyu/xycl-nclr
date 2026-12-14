@@ -1,0 +1,77 @@
+diff --git a/crates/horizon-client-render/src/gfx/frame_gen.rs b/crates/horizon-client-render/src/gfx/frame_gen.rs
+--- a/crates/horizon-client-render/src/gfx/frame_gen.rs
++++ b/crates/horizon-client-render/src/gfx/frame_gen.rs
+@@ -561,9 +561,10 @@
+ /// and the callback it runs there is empty. This thread is not the main thread.
+ /// The main thread is blocked in the pair channel until `show` returns, so the
+ /// sync never runs and the window stops (spinning cursor). Wayland is the
+-/// platform that uses the notify.
++/// platform that uses the notify. iOS also synchronously dispatches this empty
++/// callback to the main thread, so it must be skipped there too.
+ fn notify_before_present(vsync: bool) -> bool {
+-    vsync && cfg!(not(target_os = "macos"))
++    vsync && cfg!(not(any(target_os = "macos", target_os = "ios")))
+ }
+ 
+ /// The thread that copies frames to the swapchain and presents them on time.
+@@ -693,12 +694,12 @@
+         }
+     }
+ 
+-    /// macOS must not hop to the main queue from the present thread. That hop is
++    /// Apple platforms must not hop to the main queue from the present thread. That hop is
+     /// what froze the window with upscaling and frame generation on.
+     #[test]
+     fn the_present_thread_does_not_wait_on_the_main_queue() {
+         assert!(!notify_before_present(false));
+-        assert_eq!(notify_before_present(true), cfg!(not(target_os = "macos")));
++        assert_eq!(notify_before_present(true), cfg!(not(any(target_os = "macos", target_os = "ios"))));
+     }
+ 
+     /// A swing lands halfway; a hand still on screen while the camera turns stays still;
+diff --git a/crates/horizon-client/src/game/interface/options.rs b/crates/horizon-client/src/game/interface/options.rs
+--- a/crates/horizon-client/src/game/interface/options.rs
++++ b/crates/horizon-client/src/game/interface/options.rs
+@@ -784,6 +784,24 @@
+             .settings
+             .horizon
+             .battery_limit(limit, self.title.is_none(), self.focused);
++        #[cfg(target_os = "ios")]
++        let limit = {
++            let generating = self.settings.horizon.frame_generation
++                != horizon_client::graphics::FrameGeneration::Off
++                && self.renderer.as_ref()
++                    .and_then(|r| r.frame_generation_share())
++                    .is_some_and(|share| share > 0.0);
++            if generating {
++                let display_fps = match std::env::var("HORIZON_IOS_FPS").as_deref() {
++                    Ok("60") => 60,
++                    _ => 120,
++                };
++                // Each real frame also presents an interpolated frame.
++                limit.min(display_fps / 2)
++            } else {
++                limit
++            }
++        };
+         // A native mod may only lower it (`native_framerate_limit`).
+         let mut hooked = limit;
+         self.native_framerate_limit(
+diff --git a/third_party/wgpu-hal/src/metal/surface.rs b/third_party/wgpu-hal/src/metal/surface.rs
+--- a/third_party/wgpu-hal/src/metal/surface.rs
++++ b/third_party/wgpu-hal/src/metal/surface.rs
+@@ -357,11 +357,11 @@
+         // wait deadlocks a resize against a present.
+         let render_layer = self.render_layer.lock().clone();
+ 
+-        #[cfg(target_os = "macos")]
++        #[cfg(any(target_os = "macos", target_os = "ios"))]
+         let off_main = objc2::MainThreadMarker::new().is_none();
+-        #[cfg(not(target_os = "macos"))]
++        #[cfg(not(any(target_os = "macos", target_os = "ios")))]
+         let off_main = false;
+-        #[cfg(not(target_os = "macos"))]
++        #[cfg(not(any(target_os = "macos", target_os = "ios")))]
+         let _ = timeout;
+ 
+         #[cfg(target_os = "macos")]

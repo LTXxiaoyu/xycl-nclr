@@ -1,0 +1,220 @@
+diff --git a/crates/horizon-client-render/src/touch/touchpad.rs b/crates/horizon-client-render/src/touch/touchpad.rs
+index 7eddb49..93a6463 100644
+--- a/crates/horizon-client-render/src/touch/touchpad.rs
++++ b/crates/horizon-client-render/src/touch/touchpad.rs
+@@ -132,9 +132,9 @@ fn full_opacity() -> f32 {
+     1.0
+ }
+ 
+-/// The page's opacity times the control's own, both bounded to what can be
++/// The scene's opacity times the control's own, both bounded to what can be
+ /// seen and edited. Missing values keep every earlier layout fully visible.
+-fn combined_opacity(page: f32, control: f32) -> f32 {
++fn combined_opacity(scene: f32, control: f32) -> f32 {
+     let clamp = |value: f32| {
+         if value.is_finite() {
+             value.clamp(0.15, 1.0)
+@@ -142,7 +142,7 @@ fn combined_opacity(page: f32, control: f32) -> f32 {
+             1.0
+         }
+     };
+-    clamp(page) * clamp(control)
++    clamp(scene) * clamp(control)
+ }
+ 
+ impl Geometry {
+@@ -302,6 +302,24 @@ struct Rows {
+     pause: Vec<serde_json::Value>,
+ }
+ 
++#[derive(Default, Deserialize)]
++#[serde(default)]
++struct SceneOpacities {
++    world: Option<f32>,
++    inventory: Option<f32>,
++    pause: Option<f32>,
++}
++
++impl SceneOpacities {
++    fn get(&self, context: Context, legacy: f32) -> f32 {
++        match context {
++            Context::World => self.world.unwrap_or(legacy),
++            Context::Inventory => self.inventory.unwrap_or(legacy),
++            Context::Pause => self.pause.unwrap_or(legacy),
++        }
++    }
++}
++
+ #[derive(Deserialize)]
+ struct File {
+     version: u32,
+@@ -312,6 +330,8 @@ struct File {
+     #[serde(default = "full_opacity")]
+     opacity: f32,
+     #[serde(default)]
++    opacities: Option<SceneOpacities>,
++    #[serde(default)]
+     layouts: Rows,
+ }
+ 
+@@ -319,7 +339,7 @@ struct File {
+ pub(super) struct Profile {
+     movement: Movement,
+     interaction: Interaction,
+-    opacity: f32,
++    opacities: [f32; 3],
+     layouts: [Layout; 3],
+ }
+ 
+@@ -342,10 +362,15 @@ impl Profile {
+ 
+     fn parse(bytes: &[u8]) -> Option<Self> {
+         let file: File = serde_json::from_slice(bytes).ok()?;
++        // Older v1 files had one page-wide value; keep it for every scene.
++        let legacy = combined_opacity(file.opacity, 1.0);
++        let opacities = [Context::World, Context::Inventory, Context::Pause].map(|context| {
++            combined_opacity(file.opacities.as_ref().map_or(legacy, |values| values.get(context, legacy)), 1.0)
++        });
+         (file.version == 1).then(|| Self {
+             movement: file.movement,
+             interaction: file.interaction,
+-            opacity: combined_opacity(file.opacity, 1.0),
++            opacities,
+             layouts: [
+                 Layout::parse(Context::World, file.layouts.world),
+                 Layout::parse(Context::Inventory, file.layouts.inventory),
+@@ -357,6 +382,10 @@ impl Profile {
+     fn layout(&self, context: Context) -> &Layout {
+         &self.layouts[context as usize]
+     }
++
++    fn opacity(&self, context: Context) -> f32 {
++        self.opacities[context as usize]
++    }
+ }
+ 
+ fn world_geometry(control: Control, aspect: f32) -> Geometry {
+@@ -701,7 +730,7 @@ impl TouchControls {
+             .map(|button| button.geometry)
+             .unwrap_or_else(|| world_geometry(control, aspect));
+         let mut placement = geometry.placement(aspect, control == Control::Move);
+-        placement.opacity = combined_opacity(self.touchpad_opacity(), placement.opacity);
++        placement.opacity = combined_opacity(self.touchpad_opacity(Context::World), placement.opacity);
+         if paired && control == Control::Jump {
+             // Fit both buttons below the edited anchor before drawing descent.
+             let scale = (1.0 / (2.04 * placement.size)).min(1.0);
+@@ -714,8 +743,8 @@ impl TouchControls {
+         placement
+     }
+ 
+-    fn touchpad_opacity(&self) -> f32 {
+-        self.touchpad.as_ref().map_or(1.0, |profile| profile.opacity)
++    fn touchpad_opacity(&self, context: Context) -> f32 {
++        self.touchpad.as_ref().map_or(1.0, |profile| profile.opacity(context))
+     }
+ 
+     pub fn touchpad_context(&self) -> Option<Context> {
+@@ -819,7 +848,7 @@ impl TouchControls {
+             .filter(|(_, button)| !self.touchpad_hardware_mode || button.show_in_keyboard_mouse_mode)
+         {
+             let placement = button.geometry.placement(aspect, false);
+-            let opacity = combined_opacity(profile.opacity, placement.opacity);
++            let opacity = combined_opacity(profile.opacity(context), placement.opacity);
+             let bounds = bounds(placement.rect(aspect));
+             let color = if pressed(index) {
+                 rgba(210, 210, 210, (opacity * 255.0).round() as u8)
+@@ -1153,7 +1182,9 @@ mod tests {
+             }"#,
+         )
+         .unwrap();
+-        assert_eq!(legacy.opacity, 1.0);
++        assert_eq!(legacy.opacity(Context::World), 1.0);
++        assert_eq!(legacy.opacity(Context::Inventory), 1.0);
++        assert_eq!(legacy.opacity(Context::Pause), 1.0);
+         assert_eq!(legacy.layout(Context::World).builtins[&(Control::Jump as usize)].geometry.opacity, 1.0);
+ 
+         let faded = Profile::parse(
+@@ -1166,9 +1197,11 @@ mod tests {
+             }"#,
+         )
+         .unwrap();
+-        assert_eq!(faded.opacity, 0.5);
++        assert_eq!(faded.opacity(Context::World), 0.5);
++        assert_eq!(faded.opacity(Context::Inventory), 0.5);
++        assert_eq!(faded.opacity(Context::Pause), 0.5);
+         assert_eq!(faded.layout(Context::World).builtins[&(Control::Jump as usize)].geometry.opacity, 0.4);
+-        assert_eq!(combined_opacity(faded.opacity, 0.4), 0.2);
++        assert_eq!(combined_opacity(faded.opacity(Context::World), 0.4), 0.2);
+         assert_eq!(combined_opacity(0.0, 1.0), 0.15);
+ 
+         let mut controls = TouchControls {
+@@ -1178,6 +1211,60 @@ mod tests {
++        // A full-opacity menu must not redraw the world at full opacity.
++        let scene_file = serde_json::json!({
++            "version": 1,
++            "opacities": {"world": 0.3, "inventory": 1.0, "pause": 1.0},
++            "layouts": {
++                "world": [{"id":"jump","x":0.85,"y":0.75,"width":0.16,"height":0.16}],
++                "inventory": [{"id":"escape","x":0.9,"y":0.07,"width":0.08,"height":0.08}]
++            }
++        });
++        let mut scene_controls = TouchControls {
++            touchpad: Profile::parse(&serde_json::to_vec(&scene_file).unwrap()),
++            ..TouchControls::default()
++        };
++        scene_controls.viewport(844, 390);
++        scene_controls.settings.experimental_pixel_touch = true;
++        let scene_atlas = HudAtlas::build(&horizon_assets::resource_source::ResourceSource::directory(
++            std::path::PathBuf::from("/nonexistent/horizon-touch-opacity"),
++        ))
++        .unwrap();
++        let mut scene_batch = HudBatch::new([844, 390], crate::hud::GuiScale {
++            requested: 0, unicode: false,
++        });
++        scene_controls.draw_touchpad(&mut scene_batch, &scene_atlas, Context::Inventory,
++            scene_controls.aspect());
++        assert!(scene_batch.vertices.iter().any(|vertex| vertex.color >> 24 == 255));
++        assert_eq!(scene_controls.touchpad_pixel_placement(Control::Jump).opacity, 0.3);
++        scene_batch.vertices.clear();
++        scene_controls.draw(&mut scene_batch, &scene_atlas);
++        assert!(scene_batch.vertices.iter().all(|vertex| vertex.color >> 24 != 255));
+         controls.viewport(844, 390);
+         controls.settings.experimental_pixel_touch = true;
+         assert_eq!(controls.touchpad_pixel_placement(Control::Jump).opacity, 0.2);
++
++
++        let separated = Profile::parse(
++            br#"{
++                "version": 1,
++                "opacities": {"world": 0.8, "inventory": 0.6, "pause": 0.4},
++                "layouts": {}
++            }"#,
++        )
++        .unwrap();
++        assert_eq!(separated.opacity(Context::World), 0.8);
++        assert_eq!(separated.opacity(Context::Inventory), 0.6);
++        assert_eq!(separated.opacity(Context::Pause), 0.4);
++
++        let partial = Profile::parse(
++            br#"{
++                "version": 1, "opacity": 0.7,
++                "opacities": {"pause": 0.35},
++                "layouts": {}
++            }"#,
++        )
++        .unwrap();
++        assert_eq!(partial.opacity(Context::World), 0.7);
++        assert_eq!(partial.opacity(Context::Inventory), 0.7);
++        assert_eq!(partial.opacity(Context::Pause), 0.35);
+     }
+ 
+     #[test]
+@@ -1214,7 +1301,7 @@ mod tests {
+             assert!(layout.builtins.is_empty());
+             assert_eq!(layout.custom.len(), 1);
+             assert_eq!(layout.custom[0].label, "X");
+-            assert_eq!(combined_opacity(profile.opacity, layout.custom[0].geometry.opacity), 0.375);
++            assert_eq!(combined_opacity(profile.opacity(context), layout.custom[0].geometry.opacity), 0.375);
+ 
+             let mut batch = HudBatch::new(size, crate::hud::GuiScale {
+                 requested: 0, unicode: false,

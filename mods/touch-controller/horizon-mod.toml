@@ -1,0 +1,16 @@
+id = "touch_controller"
+name = "TouchController"
+version = "0.1.0"
+description = "Bedrock-style touch controls for Horizon and NCLR: a joystick or D-pad, attack and use, jump, sneak, sprint, the inventory and the off hand, laid out from a config file."
+authors = ["NCLR contributors"]
+license = "LGPL-3.0-or-later"
+license_url = "https://www.gnu.org/licenses/lgpl-3.0.html"
+homepage = "https://github.com/TouchController/TouchController"
+issues = "https://github.com/TouchController/TouchController/issues"
+api = "0.2"
+side = "client"
+capabilities = ["registries"]
+
+[wasm]
+sha512 = "86cb72608430185ce9781bd6d8f97ef79031b614d1dd9c51426ea413e5b50916e0bd37b934d49bb0cde7cb2a3f16ac389e2c41ebf7d9316591651064f3c26021"
+toolchain = "1.99.1 58cf8f9c35b355199727627d07ae34a4e2846d67"

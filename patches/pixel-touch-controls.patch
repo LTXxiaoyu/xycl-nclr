@@ -1,0 +1,3726 @@
+diff --git a/crates/horizon-client/src/game/interface/inventory_input.rs b/crates/horizon-client/src/game/interface/inventory_input.rs
+--- a/crates/horizon-client/src/game/interface/inventory_input.rs
++++ b/crates/horizon-client/src/game/interface/inventory_input.rs
+@@ -290,7 +290,7 @@
+     /// of the open menu: false for a crafting result (a mod menu type's too),
+     /// whose quick second click is another craft, not a PICKUP_ALL. True for a
+     /// screen the menu engine doesn't model.
+-    fn pick_all_allowed(&mut self, slot: usize) -> bool {
++    pub(super) fn pick_all_allowed(&mut self, slot: usize) -> bool {
+         let mut allowed = true;
+         self.menu_session(|menu, _, to_menu| {
+             allowed = to_menu(slot).is_none_or(|i| menu.can_take_for_pick_all(i));
+diff --git a/crates/horizon-client/src/game/interface/pad/guide.rs b/crates/horizon-client/src/game/interface/pad/guide.rs
+--- a/crates/horizon-client/src/game/interface/pad/guide.rs
++++ b/crates/horizon-client/src/game/interface/pad/guide.rs
+@@ -291,6 +291,15 @@
+         };
+         let view = self.gui_batch().map(|b| [b.width, b.height]);
+         json!({ "left": column(true), "right": column(false), "view": view })
++    }
++
++    /// The same dry interaction query powers the touch action button and world taps.
++    pub(in crate::game) fn touch_context_action(&mut self) -> Option<Verb> {
++        let (target, _, _) = self.pad_guide_target(self.spectator());
++        match target {
++            Target::Entity { takes, .. } | Target::Block { takes, .. } => takes,
++            Target::None => None,
++        }
+     }
+
+     fn pad_guide_facts(&mut self) -> Facts {
+diff --git a/crates/horizon-client/src/game/interface/pointer_capture.rs b/crates/horizon-client/src/game/interface/pointer_capture.rs
+--- a/crates/horizon-client/src/game/interface/pointer_capture.rs
++++ b/crates/horizon-client/src/game/interface/pointer_capture.rs
+@@ -121,10 +121,14 @@
+         let mut canceled = false;
+         self.native_touch_input(touch.id as u64, phase, point, [width, height], &mut canceled);
+         if canceled {
++            self.cancel_pixel_hotbar(touch.id as u64);
+             self.touch.ignore(touch.id as u64);
+             return;
+         }
+         if self.hardware_input_attached() {
++            return;
++        }
++        if self.pixel_hotbar_touch(touch, point, [width, height]) {
+             return;
+         }
+         if touch.phase == winit::event::TouchPhase::Cancelled {
+@@ -136,7 +140,7 @@
+         // Tapping the hotbar picks its slot. Ask the HUD for its real GUI
+         // geometry: the bar is 182x22 GUI pixels, centred at the bottom, so a
+         // normalized strip is off by the GUI scale and the side margins.
+-        if started {
++        if started && !(self.touch.settings.experimental_pixel_touch && self.ui.hide_gui) {
+             let gui = horizon_client_render::hud::HudBatch::new(
+                 [width, height],
+                 self.settings.gui_scale_inputs(),
+diff --git a/crates/horizon-client/src/game/items/hand.rs b/crates/horizon-client/src/game/items/hand.rs
+--- a/crates/horizon-client/src/game/items/hand.rs
++++ b/crates/horizon-client/src/game/items/hand.rs
+@@ -404,6 +404,20 @@
+     /// The attack and use part of `Minecraft.tick` for the local player:
+     /// attack clicks since the last tick and the held attack button.
+     pub(super) fn tick_local_hand(&mut self) -> Result<()> {
++        self.queue_pixel_touch_hold();
++        self.tick_pixel_taps(|game, use_item| {
++            if use_item {
++                game.use_with_hand()?;
++                game.use_delay = 4;
++                return Ok(());
++            }
++            let mut clicks = std::mem::take(&mut game.clicks);
++            let mut world = GameHands { game, error: None };
++            clicks.tick(&mut world, 1, 0, false, false);
++            let error = world.error.take();
++            world.game.clicks = clicks;
++            error.map_or(Ok(()), Err)
++        })?;
+         if self.screen == Screen::Playing && self.title.is_none() && self.sleeping.is_none() {
+             // Up to each queue's bound; the rest act on the next ticks.
+             let attack_clicks = self.attack_clicks.take_tick();
+diff --git a/crates/horizon-client/src/game/network/remote/mapping_press_tests.rs b/crates/horizon-client/src/game/network/remote/mapping_press_tests.rs
+--- a/crates/horizon-client/src/game/network/remote/mapping_press_tests.rs
++++ b/crates/horizon-client/src/game/network/remote/mapping_press_tests.rs
+@@ -8,6 +8,8 @@
+
+ #[path = "input_burst_tests.rs"]
+ mod input_burst_tests;
++#[path = "pixel_touch_tests.rs"]
++mod pixel_touch_tests;
+
+ /// The packets the client sends, and the hands the interaction hook hears.
+ struct Heard {
+diff --git a/crates/horizon-client/src/game/network/remote/mod.rs b/crates/horizon-client/src/game/network/remote/mod.rs
+--- a/crates/horizon-client/src/game/network/remote/mod.rs
++++ b/crates/horizon-client/src/game/network/remote/mod.rs
+@@ -8476,7 +8476,7 @@
+     /// crossbows, tridents, spyglasses, shields, eyes of ender, whose
+     /// `getUseDuration` 0 never counts down to the end) or the server ends
+     /// it (a mod's item): its use only counts ticks here.
+-    fn held_until_released(&self, stack: &ItemStack) -> bool {
++    pub(super) fn held_until_released(&self, stack: &ItemStack) -> bool {
+         if self.mod_use(stack) {
+             return true;
+         }
+@@ -8701,6 +8701,7 @@
+     }
+
+     fn remote_handle_input(&mut self) {
++        self.queue_pixel_touch_hold();
+         let Some(r) = self.remote.as_mut() else {
+             return;
+         };
+@@ -8725,8 +8726,18 @@
+         if !ready {
+             // A screen's opening released the keys (`KeyMapping.releaseAll`).
+             self.hotbar_presses.clear();
++            self.clear_pixel_touch();
+             return;
+         }
++        let _ = self.tick_pixel_taps(|game, use_item| {
++            if use_item {
++                game.remote_use(mod_api::InteractionAttempt::Press);
++            } else {
++                game.remote_start_attack();
++                game.remote_continue_attack(false);
++            }
++            Ok(())
++        });
+         let (attack, use_item) = (self.left, self.right);
+         input.tick(&mut RemoteInputWorld(self), attack, use_item);
+         self.remote_queued_keys();
+diff --git a/crates/horizon-client/src/game/runtime/loading_screen.rs b/crates/horizon-client/src/game/runtime/loading_screen.rs
+--- a/crates/horizon-client/src/game/runtime/loading_screen.rs
++++ b/crates/horizon-client/src/game/runtime/loading_screen.rs
+@@ -480,6 +480,70 @@
+     None
+ }
+
++/// A menu's synthetic mouse press owns its finger through screen transitions.
++fn route_menu_mouse_touch(
++    owner: &mut Option<u64>,
++    id: u64,
++    phase: winit::event::TouchPhase,
++    menu: bool,
++) -> bool {
++    use winit::event::TouchPhase;
++    if phase == TouchPhase::Started {
++        if !menu || owner.is_some() {
++            return false;
++        }
++        *owner = Some(id);
++    }
++    if *owner != Some(id) {
++        return false;
++    }
++    if matches!(phase, TouchPhase::Ended | TouchPhase::Cancelled) {
++        *owner = None;
++    }
++    true
++}
++
++#[cfg(test)]
++mod menu_mouse_tests {
++    use super::route_menu_mouse_touch;
++    use winit::event::TouchPhase::*;
++
++    #[test]
++    fn menu_release_reaches_mouse_after_entering_the_world() {
++        for release in [Ended, Cancelled] {
++            let mut owner = None;
++            assert!(route_menu_mouse_touch(&mut owner, 1, Started, true));
++            assert!(route_menu_mouse_touch(&mut owner, 1, Moved, false));
++            assert!(route_menu_mouse_touch(&mut owner, 1, release, false));
++            assert_eq!(owner, None);
++            assert!(!route_menu_mouse_touch(&mut owner, 2, Started, false));
++            assert!(!route_menu_mouse_touch(&mut owner, 2, Ended, false));
++        }
++    }
++
++    #[test]
++    fn other_fingers_cannot_release_or_replace_the_menu_mouse() {
++        let mut owner = None;
++        assert!(route_menu_mouse_touch(&mut owner, 1, Started, true));
++        assert!(!route_menu_mouse_touch(&mut owner, 2, Started, true));
++        assert!(!route_menu_mouse_touch(&mut owner, 2, Ended, false));
++        assert_eq!(owner, Some(1));
++        assert!(route_menu_mouse_touch(&mut owner, 1, Ended, false));
++        assert!(route_menu_mouse_touch(&mut owner, 2, Started, true));
++        assert!(route_menu_mouse_touch(&mut owner, 2, Cancelled, true));
++        assert_eq!(owner, None);
++    }
++
++    #[test]
++    fn world_touch_never_becomes_a_menu_mouse_release() {
++        let mut owner = None;
++        assert!(!route_menu_mouse_touch(&mut owner, 1, Started, false));
++        assert!(!route_menu_mouse_touch(&mut owner, 1, Moved, true));
++        assert!(!route_menu_mouse_touch(&mut owner, 1, Ended, true));
++        assert_eq!(owner, None);
++    }
++}
++
+ impl ApplicationHandler for App {
+     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
+         match self {
+@@ -544,8 +608,15 @@
+                         return;
+                     }
+                 }
+-                if !game.host.gui_takes_touch() {
++                if !game.host.gui_takes_touch()
++                    && game.host.menu_mouse_touch != Some(touch.id as u64)
++                {
++                    game.host.prepare_pixel_touch();
++                    if touch.phase == winit::event::TouchPhase::Cancelled {
++                        game.host.clear_pixel_touch();
++                    }
+                     game.host.touch_event(touch);
++                    game.host.capture_pixel_touch_tap();
+                     return;
+                 }
+             }
+@@ -667,8 +738,23 @@
+         if matches!(&event, WindowEvent::Touch(_))
+             && let App::Ready(game) = self
+             && game.host.hardware_input_attached()
++            && game.host.menu_mouse_touch.is_none()
+         {
+             return;
++        }
++        #[cfg(target_os = "ios")]
++        if let WindowEvent::Touch(touch) = &event
++            && let App::Ready(game) = self
++        {
++            let menu = game.host.gui_takes_touch();
++            if game.host.pixel_inventory_touch(touch, offset) {
++                return;
++            }
++            if !route_menu_mouse_touch(
++                &mut game.host.menu_mouse_touch, touch.id as u64, touch.phase, menu,
++            ) {
++                return;
++            }
+         }
+         if let Some(events) = touch_as_mouse(&event, offset) {
+             for event in events {
+diff --git a/crates/horizon-client/src/game/runtime/window_handler.rs b/crates/horizon-client/src/game/runtime/window_handler.rs
+--- a/crates/horizon-client/src/game/runtime/window_handler.rs
++++ b/crates/horizon-client/src/game/runtime/window_handler.rs
+@@ -318,12 +318,28 @@
+             return;
+         }
+         let mut touch_attack = false;
++        let (flying, swimming, sneaking) = self.player.as_ref().map_or(
++            (false, false, false),
++            |player| (
++                player.flying,
++                player.swimming || player.fluids.was_touching_water,
++                player.pose == horizon_client::pose::Pose::Crouching,
++            ),
++        );
++        self.touch.set_player_context(flying, swimming, self.riding.is_some(), sneaking);
++        self.prepare_pixel_touch();
++        if !self.focused || !matches!(self.screen, Screen::Inventory | Screen::Creative) {
++            self.pixel_inventory = None;
++        }
+         if self.screen == Screen::Playing && self.focused && !self.gui_takes_touch() {
+             #[cfg(target_os = "ios")]
+             if self.title.is_none() && (gyro_x != 0.0 || gyro_y != 0.0) {
+                 self.look_turn(gyro_x, gyro_y);
+             }
++            self.tick_pixel_hotbar();
++            self.pixel_inventory = None;
+             let mut touch = self.touch.poll_state();
++            self.poll_pixel_touch(&mut touch);
+             touch_attack = touch.triggers[1] > 0.1 || self.touch.extra_attack_held();
+             touch.triggers[1] = 0.0;
+             self.pad.inject_state(touch);
+@@ -335,11 +351,13 @@
+             // control, so clear the pad here or the last button stays held and
+             // keeps mining.
+             self.touch.clear();
++            self.clear_pixel_touch();
+             self.pad.inject_state(Default::default());
+         }
+         let attack_clicked = self.apply_touch_key_events();
+         self.apply_touch_attack(touch_attack, attack_clicked);
+         horizon_client::spans::time("pads", || self.poll_pads(event_loop));
++        self.reconcile_pixel_touch_use();
+         self.settle_after_run(event_loop);
+         self.pause_if_inactive();
+         if let Some(limit) = self.options.time_limit()
+diff --git a/crates/horizon-client/src/game.rs b/crates/horizon-client/src/game.rs
+--- a/crates/horizon-client/src/game.rs
++++ b/crates/horizon-client/src/game.rs
+@@ -1195,6 +1195,8 @@
+     pad: pad::Pads,
+     /// On-screen controls for a touch screen (iOS).
+     touch: horizon_client_render::touch::TouchControls,
++    pixel_touch: pixel_touch::PixelTouchInput,
++    pixel_inventory: Option<pixel_touch::InventoryTouch>,
+     /// The touch attack trigger was down at the last frame.
+     touch_attack_down: bool,
+     /// A keyboard or mouse is attached; the touch mapping stays hidden.
+@@ -1202,6 +1204,8 @@
+     #[cfg(target_os = "ios")]
+     ios_hardware_mouse: bool,
+     menu_escape_touch: Option<u64>,
++    /// The iOS menu finger whose synthetic mouse press still needs its release.
++    menu_mouse_touch: Option<u64>,
+     frames: u64,
+     /// The glint clock and options, read once per frame (game/interface/item_draw.rs).
+     glint_frame: horizon_client::item_render::GlintFrame,
+@@ -2345,6 +2349,14 @@
+     /// crosshair target (blocks, fluids, entities, mod raycasts) is found
+     /// along this ray, so a tracked controller can stand in for it.
+     fn aim(&self) -> Option<([f64; 3], [f64; 3])> {
++        if self.touch.settings.experimental_pixel_touch
++            && let Some(ray) = self.pixel_touch.ray()
++        {
++            return Some(ray);
++        }
++        self.view_aim()
++    }
++    fn view_aim(&self) -> Option<([f64; 3], [f64; 3])> {
+         // Minecraft.pick: from the camera entity's eyes along its view
+         // (LivingEntity.getViewYRot: the head's yaw).
+         if let Some(e) = self.spectated_camera_snapshot() {
+@@ -4979,13 +4991,17 @@
+             let indicator = if self.pvp_hides_attack_indicator() {
+                 0
+             } else {
+-                self.settings.attack_indicator
++                horizon_client_render::touch::attack_indicator(
++                    self.settings.attack_indicator,
++                    self.pixel_touch_crosshair(),
++                )
+             };
+             let delay = horizon_client::attack_strength::delay(self.main_hand_attack_speed());
+             let strength = self.hand_strength.scale(0.0, self.main_hand_attack_speed());
+             // The 3D crosshair (F3) takes the 2D one's place.
+             // Hud.extractCrosshair: a spectator only sees it over something to open.
+             if self.camera_type.is_first_person()
++                && self.pixel_touch_crosshair()
+                 && (!spectator || self.spectator_crosshair())
+                 && !self.debug_crosshair()
+                 && !self.overlay_holds_view()
+@@ -5323,13 +5339,14 @@
+         self.draw_studio_bars(&mut batch);
+         if show_hud {
+             self.draw_pad_guide(&mut batch, guide_from);
+-            if self.screen == Screen::Playing {
+-                self.touch.viewport(batch.width as u32, batch.height as u32);
+-                if !self.hardware_input_attached() {
+-                    self.touch.draw(&mut batch, &self.gui.atlas);
+-                }
+-            }
+-        }
++        }
++        if self.screen == Screen::Playing && (show_hud || self.ui.hide_gui && self.touch.settings.experimental_pixel_touch) {
++            self.touch.viewport(batch.width as u32, batch.height as u32);
++            if !self.hardware_input_attached() {
++                self.touch.draw(&mut batch, &self.gui.atlas);
++            }
++        }
++        self.draw_pixel_inventory_touch(&mut batch);
+         // A visible pointer and back button for touch menus: the finger drags
+         // the cursor, a lift clicks where it sits, and the top-left ESC box
+         // leaves an inventory or pause screen.
+@@ -10832,10 +10849,13 @@
+                 touch
+             },
+             touch_attack_down: false,
++            pixel_touch: Default::default(),
++            pixel_inventory: None,
+             ios_hardware_input: false,
+             #[cfg(target_os = "ios")]
+             ios_hardware_mouse: false,
+             menu_escape_touch: None,
++            menu_mouse_touch: None,
+             frames: 0,
+             glint_frame: Default::default(),
+             kept_block_entities: Default::default(),
+diff --git a/crates/horizon-client-input/src/gameplay_guide.rs b/crates/horizon-client-input/src/gameplay_guide.rs
+--- a/crates/horizon-client-input/src/gameplay_guide.rs
++++ b/crates/horizon-client-input/src/gameplay_guide.rs
+@@ -25,7 +25,7 @@
+     Boost,
+ }
+ impl Verb {
+-    fn caption(self) -> &'static str {
++    pub fn caption(self) -> &'static str {
+         match self {
+             Verb::Use => "horizon.controller.guide.use",
+             Verb::Open => "horizon.controller.guide.open",
+diff --git a/crates/horizon-client-render/src/hud.rs b/crates/horizon-client-render/src/hud.rs
+--- a/crates/horizon-client-render/src/hud.rs
++++ b/crates/horizon-client-render/src/hud.rs
+@@ -1401,6 +1401,10 @@
+             let (width, height, rgba) =
+                 decode_bytes(include_bytes!("jei_recipes/config_button.png"))?;
+             images.push(("horizon/recipes/settings".to_owned(), width, height, rgba));
++        }
++        for (name, png) in crate::touch::bedrock::SPRITES {
++            let (width, height, rgba) = decode_bytes(png)?;
++            images.push(((*name).to_owned(), width, height, rgba));
+         }
+         images.sort_by(|a, b| b.2.cmp(&a.2).then(b.1.cmp(&a.1)));
+         let (width, placements, glyph_region) =
+diff --git a/crates/horizon-client-render/src/touch/draw.rs b/crates/horizon-client-render/src/touch/draw.rs
+--- a/crates/horizon-client-render/src/touch/draw.rs
++++ b/crates/horizon-client-render/src/touch/draw.rs
+@@ -3,10 +3,9 @@
+ // Starling contributors. Copyright (c) 2026 Ludovic Marie and the Horizon contributors, under the
+ // same MIT license as Horizon (LICENSE at the repository root).
+
+-//! Drawing the touch controls on the HUD, in GUI pixels. Buttons use the
+-//! resource pack's own button sprite (`widget/button`, highlighted while held)
+-//! with a short label; the joystick, the D-pad and the tap marker are plain
+-//! shapes. No art of its own ships with the game.
++//! Drawing the touch controls on the HUD, in GUI pixels. Standard buttons
++//! follow the configured shape and label style. Experimental movement
++//! controls use the supplied Bedrock textures.
+ use super::{Control, Mode, Placement, Role, TouchControls, layout};
+ use crate::gamepad::{Button, PadState};
+ use crate::hud::{HudAtlas, HudBatch, rgba};
+@@ -52,21 +51,40 @@
+             let p = self.placement(control);
+             let color = rgba(255, 255, 255, alpha(p.opacity));
+             if control == Control::Move {
++                if self.settings.experimental_pixel_touch {
++                    self.draw_pixel_move(b, a, &state);
++                    continue;
++                }
+                 self.draw_move(b, a, p, &state, color);
+                 continue;
+             }
+             let bounds = control_bounds(b, p.center, p.effective_width(), p.size);
+             let rect = p.rect(self.aspect());
+-            let pressed = self.held(control, &state)
+-                || self
+-                    .fingers
+-                    .values()
+-                    .any(|(_, point)| layout::contains(rect, *point));
++            let touched = self
++                .fingers
++                .values()
++                .any(|(_, point)| layout::contains(rect, *point));
++            // The D-pad's centre is a double-tap control, not a hold: one tap
++            // only starts the sequence, so it must not look pressed until the
++            // crouch actually latches.
++            let double_tap = self.double_tap_sneak(control);
++            let pressed = (self.held(control, &state) || touched) && !double_tap;
++            if self.settings.experimental_pixel_touch
++                && self.draw_pixel_button(b, a, control, bounds, pressed)
++            {
++                continue;
++            }
+             button(b, a, bounds, &self.label(control), pressed, color, self.settings.button_style);
+         }
+-        if !self.auxiliary_only {
++        if !self.auxiliary_only && !(self.settings.experimental_pixel_touch && self.hud_hidden) {
+             for (index, extra) in self.settings.extra_buttons.iter().enumerate() {
+                 let p = self.extra_placement(index);
++                // Inventory and Swap hands sometimes arrive as extra bindings.
++                // The experimental bar owns the top row, so old copies there
++                // must not draw or take touches.
++                if self.settings.experimental_pixel_touch && p.center[1] < 0.3 {
++                    continue;
++                }
+                 let pressed = self.extra_latched.contains(&index)
+                     || self.fingers.values().any(|(role, _)| matches!(role, super::Role::Extra(i) if *i == index));
+                 let bounds = control_bounds(b, p.center, p.effective_width(), p.size);
+@@ -93,6 +111,10 @@
+     pub fn draw_keyboard_overlay(&self, b: &mut HudBatch, a: &HudAtlas) {
+         let p = self.placement(Control::Keyboard);
+         let bounds = control_bounds(b, p.center, p.effective_width(), p.size);
++        if self.settings.experimental_pixel_touch {
++            self.draw_pixel_button(b, a, Control::Keyboard, bounds, false);
++            return;
++        }
+         button(
+             b,
+             a,
+@@ -198,6 +220,18 @@
+     }
+ }
+
++impl TouchControls {
++    /// Whether this control is the experimental D-pad's double-tap crouch.
++    pub(super) fn double_tap_sneak(&self, control: Control) -> bool {
++        control == Control::Sneak
++            && self.settings.experimental_pixel_touch
++            && self.settings.dpad()
++            && !self.vertical_movement
++            && !self.swimming
++            && !self.mounted
++    }
++}
++
+ /// The D-pad's arrows: each one's cell in a 3x3 grid, its label and whether
+ /// the stick (`left`, up positive) presses it.
+ fn dpad(left: [f32; 2]) -> [([f32; 2], &'static str, bool); 4] {
+@@ -351,6 +385,7 @@
+ #[cfg(test)]
+ mod tests {
+     use super::*;
++    use horizon_client_core::lang;
+
+     fn atlas() -> HudAtlas {
+         HudAtlas::build(&horizon_assets::resource_source::ResourceSource::directory(
+@@ -463,7 +498,7 @@
+                 unicode: false,
+             },
+         );
+-        button(&mut b, a, bounds, label, pressed, rgba(255, 255, 255, 128));
++        button(&mut b, a, bounds, label, pressed, rgba(255, 255, 255, 128), 0);
+         b
+     }
+
+diff --git a/crates/horizon-client-render/src/touch/layout.rs b/crates/horizon-client-render/src/touch/layout.rs
+--- a/crates/horizon-client-render/src/touch/layout.rs
++++ b/crates/horizon-client-render/src/touch/layout.rs
+@@ -226,6 +226,11 @@
+ #[serde(default)]
+ pub struct Settings {
+     pub mode: Mode,
++    /// Bedrock textures, movement choices and context-sensitive interaction.
++    pub experimental_pixel_touch: bool,
++    /// Independent movement and interaction choices for the Bedrock controls.
++    pub bedrock_joystick: bool,
++    pub bedrock_crosshair: bool,
+     /// With [`Mode::Dpad`]: attack and use act on the crosshair.
+     pub split_controls: bool,
+     /// Mirrors every control left to right.
+@@ -316,6 +321,9 @@
+         layouts[Mode::Dpad.index()][Control::Jump as usize] = Placement::new(0.90, 0.78, 0.14);
+         Self {
+             mode: Mode::Crosshair,
++            experimental_pixel_touch: false,
++            bedrock_joystick: false,
++            bedrock_crosshair: false,
+             split_controls: false,
+             left_handed: false,
+             swap_jump_sneak: false,
+@@ -379,6 +387,9 @@
+         let Ok(json) = serde_json::from_slice::<serde_json::Value>(&bytes) else {
+             return;
+         };
++        if let Some(enabled) = json.get("experimentalPixelTouch").and_then(|v| v.as_bool()) {
++            self.experimental_pixel_touch = enabled;
++        }
+         if let Some(scale) = json.get("buttonSize").and_then(|v| v.as_f64()) {
+             self.button_scale = (scale as f32).clamp(0.5, 2.5);
+         }
+@@ -393,6 +404,15 @@
+                 "dpad" => Mode::Dpad,
+                 _ => Mode::Crosshair,
+             };
++        }
++        if let Some(movement) = json.get("bedrockMovement").and_then(|v| v.as_str()) {
++            self.bedrock_joystick = movement == "joystick";
++        }
++        if let Some(interaction) = json.get("bedrockInteraction").and_then(|v| v.as_str()) {
++            self.bedrock_crosshair = interaction == "crosshair";
++        }
++        if let Some(split) = json.get("splitControls").and_then(|v| v.as_bool()) {
++            self.split_controls = split;
+         }
+         if let Some(dynamic) = json.get("dynamicJoystick").and_then(|v| v.as_bool()) {
+             self.dynamic_joystick = dynamic;
+@@ -635,7 +655,22 @@
+
+     /// Whether attack and use act on the crosshair rather than on a tap.
+     pub fn crosshair(&self) -> bool {
+-        self.mode == Mode::Crosshair || self.split_controls
++        if self.experimental_pixel_touch {
++            self.bedrock_crosshair
++        } else {
++            self.mode == Mode::Crosshair || self.split_controls
++        }
++    }
++
++    pub fn dpad(&self) -> bool {
++        if self.experimental_pixel_touch { !self.bedrock_joystick } else { self.mode == Mode::Dpad }
++    }
++
++    pub fn layout_mode(&self) -> Mode {
++        if !self.experimental_pixel_touch { self.mode }
++        else if self.dpad() { Mode::Dpad }
++        else if self.crosshair() { Mode::Crosshair }
++        else { Mode::Tap }
+     }
+
+     pub fn visible(&self, c: Control) -> bool {
+@@ -649,7 +684,7 @@
+             Control::Shield => self.shield_button && !self.visible(Control::Use),
+             Control::Attack | Control::Use => self.crosshair(),
+             Control::Sprint => {
+-                self.sprint_button && self.mode != Mode::Dpad && !self.sprint_with_joystick
++                self.sprint_button && (self.experimental_pixel_touch || !self.dpad()) && !self.sprint_with_joystick
+             }
+             _ => true,
+         }
+@@ -677,7 +712,7 @@
+
+     /// The layout slot a control is drawn in (jump and sneak may trade places).
+     pub fn slot(&self, c: Control) -> usize {
+-        let swap = self.mode == Mode::Dpad && self.swap_jump_sneak;
++        let swap = self.dpad() && self.swap_jump_sneak;
+         match c {
+             Control::Jump if swap => Control::Sneak as usize,
+             Control::Sneak if swap => Control::Jump as usize,
+@@ -687,7 +722,7 @@
+
+     /// Where a control is in the current scheme, mirrored for left hands.
+     pub fn placement(&self, c: Control) -> Placement {
+-        let mut p = self.layouts[self.mode.index()][self.slot(c)];
++        let mut p = self.layouts[self.layout_mode().index()][self.slot(c)];
+         if self.left_handed {
+             p.center[0] = 1.0 - p.center[0];
+         }
+diff --git a/crates/horizon-client-render/src/touch.rs b/crates/horizon-client-render/src/touch.rs
+--- a/crates/horizon-client-render/src/touch.rs
++++ b/crates/horizon-client-render/src/touch.rs
+@@ -12,6 +12,9 @@
+ //! lifts, so moving, looking and pressing never take each other's fingers.
+ pub mod aim;
+ mod draw;
++mod pixel;
++pub(crate) mod bedrock;
++mod pixel_controls;
+ pub mod layout;
+ pub use aim::{
+     attack_indicator, camera_delta, hotbar_slot, item_places_entity_on_tap, item_uses_on_tap,
+@@ -53,10 +56,18 @@
+         /// Became a hold before it dragged; it keeps acting while it turns.
+         committed: bool,
+     },
++    /// A ground sneak click, completed only by an uncancelled lift.
++    PixelSneakTap {
++        start: [f32; 2],
++        since: Instant,
++        valid: bool,
++    },
+     /// Landed on a control that acted at once; nothing more until it lifts.
+     Ignore,
+     /// Holds the shield up.
+     Shield,
++    /// One of a boat's independent paddle controls.
++    Paddle(bool),
+     /// Holds a controller button.
+     Button(Button),
+     Extra(usize),
+@@ -96,6 +107,11 @@
+     pub vertical_movement: bool,
+     pub swimming: bool,
+     pub mounted: bool,
++    pub boat: bool,
++    pub mount_can_jump: bool,
++    pub mount_jump_charge: f32,
++    pub hud_hidden: bool,
++    pub context_label: Option<String>,
+     /// The player is sneaking: the sneak button shows held.
+     pub sneaking: bool,
+     /// How far the block under a world hold is broken (0..1), drawn in the
+@@ -114,10 +130,10 @@
+     /// A button was pressed; the game plays the click and clears it.
+     pub clicked: bool,
+     pub chat_requested: bool,
+-    pub keyboard_requested: bool,
+     pub settings_requested: bool,
+     pub debug_requested: bool,
+     pub perspective_requested: bool,
++    pub keyboard_requested: bool,
+     fingers: BTreeMap<u64, (Role, [f32; 2])>,
+     /// Presses that must reach the game even if released before the next poll.
+     pending: PadState,
+@@ -125,9 +141,11 @@
+     key_events: Vec<(String, bool)>,
+     tap_aim: Option<[f32; 2]>,
+     /// A short world tap waiting for the game, with the finger's `held_use`.
+-    pending_tap: Option<bool>,
++    pending_tap: Option<([f32; 2], bool)>,
+     last_marker: Option<([f32; 2], Instant)>,
+     last_sneak_tap: Option<Instant>,
++    /// The experimental D-pad's double-tap crouch latch.
++    pixel_sneak_latched: bool,
+     sprint_latched: bool,
+     aspect: f32,
+ }
+@@ -136,11 +154,6 @@
+     /// Whether attack and use act on the crosshair rather than on a tap.
+     pub fn crosshair(&self) -> bool {
+         self.force_crosshair || self.settings.crosshair()
+-    }
+-
+-    /// The surface size in pixels; controls stay square on any shape.
+-    pub fn viewport(&mut self, width: u32, height: u32) {
+-        self.aspect = width.max(1) as f32 / height.max(1) as f32;
+     }
+
+     /// The persistent system-keyboard button, in the frame's GUI pixels. It
+@@ -150,6 +163,12 @@
+         let [x, y, w, h] = self.placement(Control::Keyboard).rect(self.aspect());
+         [x * width, y * height, w * width, h * height]
+     }
++
++    /// The surface size in pixels; controls stay square on any shape.
++    pub fn viewport(&mut self, width: u32, height: u32) {
++        self.aspect = width.max(1) as f32 / height.max(1) as f32;
++    }
++
+
+     fn aspect(&self) -> f32 {
+         if self.aspect > 0.0 {
+@@ -177,17 +196,17 @@
+     }
+
+     fn dynamic_joystick(&self) -> bool {
+-        self.settings.dynamic_joystick && self.settings.mode != Mode::Dpad
++        self.settings.dynamic_joystick && !self.settings.dpad() && !self.boat
+     }
+
+     /// The shortcuts that stay with [`Self::auxiliary_only`].
+     fn auxiliary_control(c: Control) -> bool {
+         matches!(
+             c,
+-            Control::Debug
++            Control::Pause
+                 | Control::Chat
+-                | Control::Pause
+                 | Control::Settings
++                | Control::Debug
+                 | Control::Perspective
+         )
+     }
+@@ -203,6 +222,9 @@
+
+     /// The visible control under `point`, the last-drawn one first.
+     pub fn control_at(&self, point: [f32; 2]) -> Option<Control> {
++        if self.settings.experimental_pixel_touch {
++            return self.pixel_control_at(point);
++        }
+         Control::ALL.into_iter().rev().find(|&c| {
+             if !self.visible(c) {
+                 return false;
+@@ -232,6 +254,9 @@
+     /// Hands a finger to something else (a menu) until it lifts.
+     pub fn ignore(&mut self, id: u64) {
+         self.swipe_fingers.remove(&id);
++        if matches!(self.fingers.get(&id), Some((Role::PixelSneakTap { .. }, _))) {
++            self.last_sneak_tap = None;
++        }
+         self.fingers.insert(id, (Role::Ignore, [0.0; 2]));
+     }
+
+@@ -242,6 +267,12 @@
+
+     fn visible(&self, c: Control) -> bool {
+         let visibility = self.settings.button_visibility[c as usize];
++        if self.settings.experimental_pixel_touch {
++            if self.hud_hidden && !Self::auxiliary_control(c) { return false; }
++            if self.mounted && c == Control::Jump && !self.mount_can_jump { return false; }
++            if self.boat && c == Control::Sprint { return false; }
++            if c == Control::Keyboard { return false; }
++        }
+         if c == Control::Shield
+             && (!self.shield_available
+                 || (self.force_crosshair
+@@ -264,7 +295,7 @@
+         self.settings.visible(c)
+             || (c == Control::Use
+                 && visibility != layout::HIDDEN
+-                && self.settings.contextual_interact
++                && (self.settings.contextual_interact || self.settings.experimental_pixel_touch)
+                 && (self.context_use
+                     || self
+                         .fingers
+@@ -275,6 +306,10 @@
+     /// Where a control is on this surface: the saved placement, scaled by
+     /// `button_scale` and kept on screen.
+     fn placement(&self, c: Control) -> Placement {
++        if self.settings.experimental_pixel_touch
++        {
++            return self.pixel_placement(c);
++        }
+         let aspect = self.aspect();
+         let mut p = self.settings.placement(c);
+         let factory_swap = c == Control::Offhand
+@@ -387,7 +422,7 @@
+     }
+
+     fn world_gestures(&self) -> bool {
+-        !self.crosshair() || self.settings.crosshair_gestures
++        !self.settings.crosshair() || self.settings.crosshair_gestures
+     }
+
+     /// One touch event: finger `id` at `point` (0..1 of the surface), as it
+@@ -395,7 +430,7 @@
+     /// camera should turn, in surface fractions (see [`camera_delta`]).
+     pub fn update(&mut self, id: u64, point: [f32; 2], started: bool, ended: bool) -> [f32; 2] {
+         if ended {
+-            self.lift(id);
++            self.lift(id, point);
+             return [0.0; 2];
+         }
+         if started {
+@@ -403,7 +438,7 @@
+             return [0.0; 2];
+         }
+         let aspect = self.aspect();
+-        let attack_look = self.settings.attack_button_look && self.crosshair();
++        let sneak_rect = self.placement(Control::Sneak).rect(aspect);
+         let Some((role, previous)) = self.fingers.get_mut(&id) else {
+             return [0.0; 2];
+         };
+@@ -421,6 +456,12 @@
+                 *dragged |= ((point[0] - start[0]) * aspect).hypot(point[1] - start[1]) > DRAG_SLOP;
+                 *dragged
+             }
++            Role::PixelSneakTap { start, valid, .. } => {
++                *valid &= ((point[0] - start[0]) * aspect).hypot(point[1] - start[1])
++                    <= DRAG_SLOP
++                    && layout::contains(sneak_rect, point);
++                false
++            }
+             // The attack button steers only through the per-key swipe toggle below.
+             Role::Button(Button::RightTrigger) => false,
+             Role::Extra(_) => false,
+@@ -431,38 +472,58 @@
+         if turns { delta } else { [0.0; 2] }
+     }
+
+-    fn lift(&mut self, id: u64) {
++    fn lift(&mut self, id: u64, point: [f32; 2]) {
+         self.swipe_fingers.remove(&id);
+-        if let Some((Role::Extra(index), _)) = self.fingers.get(&id) {
+-            let index = *index;
+-            self.fingers.remove(&id);
+-            self.extra_release(index);
++        let Some((role, _)) = self.fingers.remove(&id) else {
+             return;
+-        }
+-        let Some((
++        };
++        match role {
++            Role::Extra(index) => self.extra_release(index),
++            Role::PixelSneakTap { start, since, valid } => {
++                let now = Instant::now();
++                let completed = valid
++                    && now.duration_since(since) < HOLD_DELAY
++                    && ((point[0] - start[0]) * self.aspect()).hypot(point[1] - start[1])
++                        <= DRAG_SLOP
++                    && self.settings.experimental_pixel_touch
++                    && !self.vertical_movement
++                    && !self.swimming
++                    && !self.mounted
++                    && self.visible(Control::Sneak)
++                    && layout::contains(self.placement(Control::Sneak).rect(self.aspect()), point);
++                if !completed {
++                    self.last_sneak_tap = None;
++                    return;
++                }
++                if self.last_sneak_tap.take().is_some_and(|last| now.duration_since(last) < DOUBLE_TAP) {
++                    self.pixel_sneak_latched = !self.pixel_sneak_latched;
++                } else {
++                    self.last_sneak_tap = Some(now);
++                }
++            }
+             Role::Look {
+                 start,
+                 since,
+                 dragged,
+                 held_use,
+                 ..
+-            },
+-            _,
+-        )) = self.fingers.remove(&id)
+-        else {
+-            return;
+-        };
+-        if self.world_gestures() && !dragged && since.elapsed() < HOLD_DELAY {
+-            self.tap_aim = Some(self.aim_at(start));
+-            self.last_marker = Some((start, Instant::now()));
+-            self.pending_tap = Some(held_use);
++            } => {
++                if self.world_gestures() && !dragged && since.elapsed() < HOLD_DELAY {
++                    self.tap_aim = Some(self.aim_at(start));
++                    self.last_marker = Some((start, Instant::now()));
++                    self.pending_tap = Some((self.aim_at(start), held_use));
++                }
++            }
++            _ => {}
+         }
+     }
+
+     pub fn cancel(&mut self, id: u64) {
+         self.swipe_fingers.remove(&id);
+-        if let Some((Role::Extra(index), _)) = self.fingers.remove(&id) {
+-            self.extra_release(index);
++        match self.fingers.remove(&id) {
++            Some((Role::Extra(index), _)) => self.extra_release(index),
++            Some((Role::PixelSneakTap { .. }, _)) => self.last_sneak_tap = None,
++            _ => {}
+         }
+         self.pending = PadState::default();
+         self.pending_tap = None;
+@@ -483,9 +544,20 @@
+
+     fn land(&mut self, id: u64, point: [f32; 2]) {
+         self.swipe_fingers.remove(&id);
+-        if !self.auxiliary_only && let Some(index) = (0..self.settings.extra_buttons.len()).rev()
++        if !self.auxiliary_only && !(self.settings.experimental_pixel_touch && self.hud_hidden)
++            && let Some(index) = (0..self.settings.extra_buttons.len()).rev()
+             .find(|&index| layout::contains(self.extra_placement(index).rect(self.aspect()), point))
+         {
++            if self.settings.experimental_pixel_touch
++                && self.extra_placement(index).center[1] < 0.3
++            {
++                return;
++            }
++            if self.settings.experimental_pixel_touch
++                && self.extra_placement(index).center[1] < 0.3
++            {
++                return;
++            }
+             let button = &self.settings.extra_buttons[index];
+             let swipe_through = button.swipe_through;
+             self.clicked = true;
+@@ -514,6 +586,32 @@
+         let swipe_through = control.is_some_and(|c| {
+             c != Control::Move && self.settings.swipe_buttons.contains(&(c as usize))
+         });
++        if self.settings.experimental_pixel_touch && self.settings.dpad()
++            && control == Some(Control::Sneak)
++            && !self.vertical_movement
++            && !self.swimming
++            && !self.mounted
++        {
++            let mut valid = true;
++            for (role, _) in self.fingers.values_mut() {
++                if let Role::PixelSneakTap { valid: active_valid, .. } = role {
++                    *active_valid = false;
++                    valid = false;
++                }
++            }
++            if !valid {
++                self.last_sneak_tap = None;
++            }
++            self.fingers.insert(id, (Role::PixelSneakTap {
++                start: point,
++                since: Instant::now(),
++                valid,
++            }, point));
++            if swipe_through {
++                self.swipe_fingers.insert(id);
++            }
++            return;
++        }
+         let mut toggle = false;
+         if let Some(c) = control
+             && c != Control::Move
+@@ -527,6 +625,9 @@
+             toggle = true;
+         }
+         let role = match control {
++            Some(Control::Move) if self.settings.experimental_pixel_touch && self.boat => {
++                Role::Paddle(point[0] < self.placement(Control::Move).center[0])
++            }
+             Some(Control::Move) if !self.moving() => Role::Move(if self.dynamic_joystick() {
+                 point
+             } else {
+@@ -625,6 +726,7 @@
+         self.swipe_fingers.clear();
+         self.toggled.clear();
+         self.last_sneak_tap = None;
++        self.pixel_sneak_latched = false;
+         self.sprint_latched = false;
+         self.pending = PadState::default();
+         self.aim = None;
+@@ -634,10 +736,10 @@
+         self.holding_use = false;
+         self.holding = false;
+         self.chat_requested = false;
+-        self.keyboard_requested = false;
+         self.settings_requested = false;
+         self.debug_requested = false;
+         self.perspective_requested = false;
++        self.keyboard_requested = false;
+     }
+
+     /// A short world tap since the last call, and whether it uses the item.
+@@ -649,6 +751,12 @@
+     }
+
+     pub fn take_tap(&mut self) -> Option<bool> {
++        self.take_tap_with_aim().map(|(_, held_use)| held_use)
++    }
++
++    /// Takes a completed world tap together with its original aim. Further
++    /// polls or another world finger cannot change the queued tap's target.
++    pub fn take_tap_with_aim(&mut self) -> Option<([f32; 2], bool)> {
+         self.pending_tap.take()
+     }
+
+@@ -730,15 +838,14 @@
+             if committed {
+                 self.holding = true;
+                 self.holding_use = held_use;
+-                // A long press on the world stands in for a missing button.
+-                // With an attack or use key already on screen, a second finger
+-                // resting on the world must not keep that action held once the
+-                // key itself is released.
++                // Pixel controls always accept world holds, including when the
++                // launcher also shows attack or use buttons. Other schemes use
++                // world holds as a fallback for a missing button.
+                 let control = if held_use { Control::Use } else { Control::Attack };
+                 let extra = if held_use { "MouseRight" } else { "MouseLeft" };
+                 let has_button = self.visible(control)
+                     || self.settings.extra_buttons.iter().any(|b| b.label == extra);
+-                if !has_button {
++                if self.settings.experimental_pixel_touch || !has_button {
+                     state.triggers[usize::from(!held_use)] = 1.0;
+                 }
+             }
+@@ -766,6 +873,15 @@
+     /// The controller state the fingers hold right now.
+     pub fn state(&self) -> PadState {
+         let mut state = PadState::default();
++        if self.settings.experimental_pixel_touch
++            && self.pixel_sneak_latched
++            && !self.vertical_movement
++            && !self.swimming
++            && !self.mounted
++            && self.visible(Control::Sneak)
++        {
++            state.set(Button::RightStick, true);
++        }
+         for control in Control::ALL {
+             if !self.toggled.contains(&(control as usize)) || !self.visible(control) {
+                 continue;
+@@ -783,13 +899,20 @@
+         for (role, point) in self.fingers.values() {
+             match role {
+                 Role::Move(anchor) => {
++                    if self.settings.experimental_pixel_touch && self.settings.dpad() {
++                        state.left = self.pixel_move_vector(*point);
++                        if state.left[1] > 0.5 && self.settings.sprint_with_joystick {
++                            state.set(Button::LeftStick, true);
++                        }
++                        continue;
++                    }
+                     let radius = self.placement(Control::Move).size / 2.0;
+                     let raw = [
+                         (point[0] - anchor[0]) * self.aspect() / radius,
+                         (anchor[1] - point[1]) / radius,
+                     ];
+-                    if self.settings.mode == Mode::Dpad {
+-                        let mut left = raw
++                    if self.settings.dpad() {
++                        let left = raw
+                             .map(|v| if v.abs() < 1.0 / 3.0 { 0.0 } else { v.signum() });
+                         state.left = left;
+                         if left[1] > 0.5
+@@ -819,11 +942,22 @@
+                         state.set(Button::LeftStick, true);
+                     }
+                 }
++                Role::Paddle(_) => {},
+                 Role::Button(Button::LeftTrigger) | Role::Shield => state.triggers[0] = 1.0,
+                 Role::Button(Button::RightTrigger) => state.triggers[1] = 1.0,
+                 Role::Button(b) => state.set(*b, true),
+-                Role::Look { .. } | Role::Ignore | Role::Extra(_) => {}
+-            }
++                Role::Look { .. } | Role::PixelSneakTap { .. } | Role::Ignore | Role::Extra(_) => {}
++            }
++        }
++        if self.boat && self.settings.experimental_pixel_touch {
++            let left = self.fingers.values().any(|(role, _)| matches!(role, Role::Paddle(true)));
++            let right = self.fingers.values().any(|(role, _)| matches!(role, Role::Paddle(false)));
++            state.left = match (left, right) {
++                (true, true) => [0.0, 1.0],
++                (true, false) => [1.0, 0.0],
++                (false, true) => [-1.0, 0.0],
++                _ => [0.0, 0.0],
++            };
+         }
+         state
+     }
+@@ -831,3 +965,391 @@
+
+ #[cfg(test)]
+ mod tests;
++
++#[cfg(test)]
++mod pixel_sneak_tests {
++    use super::*;
++
++    fn controls() -> TouchControls {
++        let mut controls = TouchControls::default();
++        controls.viewport(844, 390);
++        controls.settings.experimental_pixel_touch = true;
++        controls
++    }
++
++    fn complete_tap(controls: &mut TouchControls, id: u64, point: [f32; 2]) {
++        controls.update(id, point, true, false);
++        controls.update(id, point, false, true);
++    }
++
++    #[test]
++    fn pixel_sneak_double_tap_waits_for_both_releases() {
++        let mut controls = controls();
++        let sneak = controls.placement(Control::Sneak).center;
++        assert_eq!(controls.control_at(sneak), Some(Control::Sneak));
++        controls.update(1, sneak, true, false);
++        assert!(controls.last_sneak_tap.is_none());
++        assert!(!controls.poll_state().held(Button::RightStick));
++        controls.update(1, sneak, false, true);
++        assert!(controls.last_sneak_tap.is_some());
++        assert!(!controls.clicked);
++        controls.update(2, sneak, true, false);
++        assert!(!controls.poll_state().held(Button::RightStick));
++        controls.update(2, sneak, false, true);
++        assert!(controls.poll_state().held(Button::RightStick));
++        assert!(!controls.clicked);
++        assert!(controls.last_sneak_tap.is_none());
++        complete_tap(&mut controls, 3, sneak);
++        assert!(controls.poll_state().held(Button::RightStick));
++        complete_tap(&mut controls, 4, sneak);
++        assert!(!controls.poll_state().held(Button::RightStick));
++        assert!(!controls.clicked);
++    }
++
++    #[test]
++    fn pixel_sneak_overlapping_contacts_do_not_seed_taps() {
++        for (first, second) in [(1, 2), (2, 1)] {
++            let mut controls = controls();
++            let sneak = controls.placement(Control::Sneak).center;
++            complete_tap(&mut controls, 0, sneak);
++            controls.update(1, sneak, true, false);
++            controls.update(2, sneak, true, false);
++            assert!(!controls.poll_state().held(Button::RightStick));
++            controls.update(first, sneak, false, true);
++            controls.update(3, sneak, true, false);
++            controls.update(second, sneak, false, true);
++            controls.update(3, sneak, false, true);
++            assert!(controls.last_sneak_tap.is_none());
++            assert!(!controls.poll_state().held(Button::RightStick));
++            complete_tap(&mut controls, 4, sneak);
++            assert!(!controls.poll_state().held(Button::RightStick));
++            complete_tap(&mut controls, 5, sneak);
++            assert!(controls.poll_state().held(Button::RightStick));
++        }
++    }
++
++    #[test]
++    fn pixel_sneak_cancelled_click_breaks_double_tap_sequence() {
++        let mut controls = controls();
++        let sneak = controls.placement(Control::Sneak).center;
++        complete_tap(&mut controls, 1, sneak);
++        controls.update(2, sneak, true, false);
++        controls.cancel(2);
++        controls.update(2, sneak, false, true);
++        assert!(controls.last_sneak_tap.is_none());
++        complete_tap(&mut controls, 3, sneak);
++        assert!(!controls.poll_state().held(Button::RightStick));
++        complete_tap(&mut controls, 4, sneak);
++        assert!(controls.poll_state().held(Button::RightStick));
++    }
++
++    #[test]
++    fn pixel_sneak_long_press_breaks_double_tap_sequence() {
++        let mut controls = controls();
++        let sneak = controls.placement(Control::Sneak).center;
++        complete_tap(&mut controls, 1, sneak);
++        controls.update(2, sneak, true, false);
++        let (Role::PixelSneakTap { since, .. }, _) = controls.fingers.get_mut(&2).unwrap() else {
++            panic!("expected a sneak tap");
++        };
++        *since -= HOLD_DELAY;
++        controls.update(2, sneak, false, true);
++        assert!(controls.last_sneak_tap.is_none());
++        complete_tap(&mut controls, 3, sneak);
++        assert!(!controls.poll_state().held(Button::RightStick));
++    }
++
++    #[test]
++    fn pixel_sneak_drag_out_and_back_breaks_double_tap_sequence() {
++        let mut controls = controls();
++        let sneak = controls.placement(Control::Sneak).center;
++        let rect = controls.placement(Control::Sneak).rect(controls.aspect());
++        let outside = [rect[0] + rect[2] + 0.01, sneak[1]];
++        complete_tap(&mut controls, 1, sneak);
++        controls.update(2, sneak, true, false);
++        controls.update(2, outside, false, false);
++        controls.update(2, sneak, false, false);
++        controls.update(2, sneak, false, true);
++        assert!(controls.last_sneak_tap.is_none());
++        complete_tap(&mut controls, 3, sneak);
++        assert!(!controls.poll_state().held(Button::RightStick));
++    }
++
++    #[test]
++    fn pixel_sneak_release_outside_without_move_does_not_count_as_tap() {
++        let mut controls = controls();
++        let sneak = controls.placement(Control::Sneak).center;
++        let rect = controls.placement(Control::Sneak).rect(controls.aspect());
++        let outside = [rect[0] + rect[2] + 0.01, sneak[1]];
++        complete_tap(&mut controls, 1, sneak);
++        controls.update(2, sneak, true, false);
++        controls.update(2, outside, false, true);
++        assert!(controls.last_sneak_tap.is_none());
++        complete_tap(&mut controls, 3, sneak);
++        assert!(!controls.poll_state().held(Button::RightStick));
++    }
++
++    #[test]
++    fn pixel_sneak_swipe_through_follows_saved_setting() {
++        for swipe_through in [false, true] {
++            let mut controls = controls();
++            controls.settings.swipe_buttons.clear();
++            if swipe_through {
++                controls.settings.swipe_buttons.push(Control::Sneak as usize);
++            }
++            let sneak = controls.placement(Control::Sneak).center;
++            let moved = [sneak[0] + DRAG_SLOP * 2.0 / controls.aspect(), sneak[1]];
++            complete_tap(&mut controls, 1, sneak);
++            controls.update(2, sneak, true, false);
++            let delta = controls.update(2, moved, false, false);
++            let expected = if swipe_through {
++                [moved[0] - sneak[0], moved[1] - sneak[1]]
++            } else {
++                [0.0; 2]
++            };
++            assert_eq!(delta, expected);
++            controls.update(2, sneak, false, true);
++            assert!(!controls.swipe_fingers.contains(&2));
++            assert!(controls.last_sneak_tap.is_none());
++            assert!(!controls.poll_state().held(Button::RightStick));
++        }
++    }
++
++    #[test]
++    fn pixel_sneak_clear_discards_active_and_completed_taps() {
++        let mut controls = controls();
++        controls.settings.swipe_buttons.push(Control::Sneak as usize);
++        let sneak = controls.placement(Control::Sneak).center;
++        complete_tap(&mut controls, 1, sneak);
++        controls.update(2, sneak, true, false);
++        controls.clear();
++        assert!(controls.fingers.is_empty());
++        assert!(controls.swipe_fingers.is_empty());
++        assert!(controls.last_sneak_tap.is_none());
++        controls.update(2, sneak, false, true);
++        complete_tap(&mut controls, 3, sneak);
++        assert!(!controls.poll_state().held(Button::RightStick));
++    }
++}
++
++#[cfg(test)]
++mod pixel_interaction_tests {
++    use super::*;
++
++    fn controls() -> TouchControls {
++        let mut controls = TouchControls::default();
++        controls.viewport(844, 390);
++        controls.settings.experimental_pixel_touch = true;
++        controls
++    }
++
++    fn age_hold(controls: &mut TouchControls, id: u64) {
++        let (Role::Look { since, .. }, _) = controls.fingers.get_mut(&id).unwrap() else {
++            panic!("expected a world touch");
++        };
++        *since -= HOLD_DELAY;
++    }
++
++    #[test]
++    fn pixel_interaction_overrides_saved_schemes_and_restores_them_when_disabled() {
++        for (mode, split, _) in Mode::SCHEMES {
++            let mut controls = controls();
++            controls.settings.mode = mode;
++            controls.settings.split_controls = split;
++            assert!(!controls.crosshair());
++            assert!(controls.world_gestures());
++            assert!(!controls.visible(Control::Attack));
++            assert!(!controls.visible(Control::Use));
++            let json = serde_json::to_string(&controls.settings).unwrap();
++            let saved: Settings = serde_json::from_str(&json).unwrap();
++            assert_eq!(saved.mode, mode);
++            assert_eq!(saved.split_controls, split);
++            assert!(!saved.crosshair());
++            controls.settings.experimental_pixel_touch = false;
++            assert_eq!(controls.crosshair(), mode == Mode::Crosshair || split);
++            assert_eq!(controls.settings.mode, mode);
++            assert_eq!(controls.settings.split_controls, split);
++        }
++    }
++
++    #[test]
++    fn pixel_interaction_launcher_defaults_enable_taps_and_holds() {
++        let folder = tempfile::tempdir().unwrap();
++        let path = folder.path().join("keymap.json");
++        let mut keymap = serde_json::json!({
++            "experimentalPixelTouch": true,
++            "touchMode": "crosshair",
++            "layout": {
++                "move": {"x":0.14,"y":0.74,"size":0.28},
++                "attack": {"x":0.93,"y":0.62,"size":0.13},
++                "use": {"x":0.78,"y":0.64,"size":0.12}
++            }
++        });
++        std::fs::write(&path, keymap.to_string()).unwrap();
++        let mut controls = controls();
++        controls.settings.apply_launcher_keymap(&path);
++        assert_eq!(controls.settings.mode, Mode::Crosshair);
++        assert!(!controls.crosshair());
++        assert!(controls.visible(Control::Attack));
++        assert!(controls.visible(Control::Use));
++        let point = [0.6, 0.4];
++        assert_eq!(controls.control_at(point), None);
++        controls.update(1, point, true, false);
++        controls.update(1, point, false, true);
++        assert_eq!(controls.poll_state().triggers, [0.0; 2]);
++        assert_eq!(controls.aim, Some(point));
++        assert_eq!(controls.take_tap(), Some(false));
++        controls.update(2, point, true, false);
++        age_hold(&mut controls, 2);
++        assert_eq!(controls.poll_state().triggers, [0.0, 1.0]);
++        assert_eq!(controls.aim, Some(point));
++        controls.clear();
++        keymap["experimentalPixelTouch"] = false.into();
++        std::fs::write(&path, keymap.to_string()).unwrap();
++        controls.settings.apply_launcher_keymap(&path);
++        assert!(controls.crosshair());
++        controls.update(3, point, true, false);
++        controls.update(3, point, false, true);
++        assert_eq!(controls.take_tap(), None);
++    }
++
++    #[test]
++    fn pixel_interaction_taps_aim_at_contact_and_reach_the_game_once() {
++        for (mode, split, _) in Mode::SCHEMES {
++            for held_use in [false, true] {
++                let mut controls = controls();
++                controls.settings.mode = mode;
++                controls.settings.split_controls = split;
++                controls.hold_uses_item = held_use;
++                let point = [0.6, 0.4];
++                controls.update(1, point, true, false);
++                assert_eq!(controls.pointer(), Some(point));
++                assert_eq!(controls.poll_state().triggers, [0.0; 2]);
++                assert!(!controls.holding);
++                controls.hold_uses_item = !held_use;
++                controls.update(1, point, false, true);
++                assert_eq!(controls.poll_state().triggers, [0.0; 2]);
++                assert_eq!(controls.aim, Some(point));
++                assert_eq!(controls.take_tap(), Some(held_use));
++                assert_eq!(controls.take_tap(), None);
++                assert_eq!(controls.pointer(), Some(point));
++                assert_eq!(controls.poll_state().triggers, [0.0; 2]);
++                assert_eq!(controls.aim, None);
++            }
++        }
++    }
++
++    #[test]
++    fn pixel_interaction_holds_mine_or_use_with_visible_action_buttons() {
++        for held_use in [false, true] {
++            let mut controls = controls();
++            controls.settings.button_visibility[Control::Attack as usize] = layout::SHOWN;
++            controls.settings.button_visibility[Control::Use as usize] = layout::SHOWN;
++            controls.hold_uses_item = held_use;
++            let start = [0.6, 0.4];
++            controls.update(1, start, true, false);
++            assert_eq!(controls.poll_state().triggers, [0.0; 2]);
++            age_hold(&mut controls, 1);
++            let triggers = if held_use { [1.0, 0.0] } else { [0.0, 1.0] };
++            assert_eq!(controls.poll_state().triggers, triggers);
++            assert!(controls.holding);
++            assert_eq!(controls.holding_use, held_use);
++            assert_eq!(controls.aim, Some(start));
++            controls.hold_uses_item = !held_use;
++            let moved = [0.66, 0.46];
++            assert_ne!(controls.update(1, moved, false, false), [0.0; 2]);
++            assert_eq!(controls.poll_state().triggers, triggers);
++            assert_eq!(controls.holding_use, held_use);
++            assert_eq!(controls.aim, Some(moved));
++            controls.update(1, moved, false, true);
++            assert_eq!(controls.poll_state().triggers, [0.0; 2]);
++            assert!(!controls.holding);
++            assert!(!controls.holding_use);
++            assert_eq!(controls.take_tap(), None);
++        }
++    }
++
++    #[test]
++    fn pixel_interaction_drag_while_moving_and_jumping_only_turns_the_camera() {
++        let mut controls = controls();
++        let [x, y, w, h] = controls.placement(Control::Move).rect(controls.aspect());
++        let forward = [x + w / 2.0, y + h / 6.0];
++        let jump = controls.placement(Control::Jump).center;
++        controls.update(1, forward, true, false);
++        controls.update(2, jump, true, false);
++        let start = [0.6, 0.4];
++        let moved = [0.66, 0.46];
++        controls.update(3, start, true, false);
++        assert_ne!(controls.update(3, moved, false, false), [0.0; 2]);
++        age_hold(&mut controls, 3);
++        let state = controls.poll_state();
++        assert_eq!(state.left, [0.0, 1.0]);
++        assert!(state.held(Button::South));
++        assert_eq!(state.triggers, [0.0; 2]);
++        assert_eq!(controls.aim, None);
++        assert!(!controls.holding);
++        controls.update(3, moved, false, true);
++        assert_eq!(controls.take_tap(), None);
++        assert!(controls.owns_pointer(1) && controls.owns_pointer(2));
++    }
++
++    #[test]
++    fn pixel_interaction_cancel_and_clear_release_world_actions() {
++        for held in [false, true] {
++            for clear in [false, true] {
++                let mut controls = controls();
++                let point = [0.6, 0.4];
++                controls.update(1, point, true, false);
++                if held {
++                    age_hold(&mut controls, 1);
++                    assert_eq!(controls.poll_state().triggers, [0.0, 1.0]);
++                }
++                if clear {
++                    controls.clear();
++                } else {
++                    controls.cancel(1);
++                }
++                controls.update(1, point, false, true);
++                assert_eq!(controls.poll_state().triggers, [0.0; 2]);
++                assert_eq!(controls.aim, None);
++                assert!(!controls.holding);
++                assert_eq!(controls.take_tap(), None);
++            }
++        }
++    }
++
++    #[test]
++    fn pixel_interaction_directional_items_keep_world_gestures_with_centered_aim() {
++        let mut controls = controls();
++        controls.force_crosshair = true;
++        controls.projectile_crosshair = true;
++        controls.hold_uses_item = true;
++        let point = [0.6, 0.4];
++        assert!(controls.crosshair());
++        assert!(controls.world_gestures());
++        controls.update(1, point, true, false);
++        controls.update(1, point, false, true);
++        assert_eq!(controls.poll_state().triggers, [0.0; 2]);
++        assert_eq!(controls.aim, Some([0.5, 0.5]));
++        assert_eq!(controls.take_tap(), Some(true));
++        controls.update(2, point, true, false);
++        age_hold(&mut controls, 2);
++        assert_eq!(controls.poll_state().triggers, [1.0, 0.0]);
++        assert_eq!(controls.aim, Some([0.5, 0.5]));
++    }
++
++    #[test]
++    fn pixel_interaction_pending_tap_keeps_its_target_across_polls_and_other_fingers() {
++        let mut controls = controls();
++        let tapped = [0.6, 0.4];
++        let other = [0.45, 0.3];
++        controls.update(1, tapped, true, false);
++        controls.update(1, tapped, false, true);
++        controls.update(2, other, true, false);
++        controls.poll_state();
++        assert_eq!(controls.aim, Some(other));
++        controls.poll_state();
++        assert_eq!(controls.take_tap_with_aim(), Some((tapped, false)));
++        assert_eq!(controls.take_tap_with_aim(), None);
++    }
++}
+diff --git a/crates/horizon-client-render/src/touch/bedrock.rs b/crates/horizon-client-render/src/touch/bedrock.rs
+new file mode 100644
+--- /dev/null
++++ b/crates/horizon-client-render/src/touch/bedrock.rs
+@@ -0,0 +1,384 @@
++//! Original touch textures supplied with the launcher. Packed into the HUD atlas once.
++use crate::hud::{HudAtlas, HudBatch, rgba};
++
++pub(crate) const SPRITES: &[(&str, &[u8])] = &[
++    (
++        "bedrock/01_button_background/large_button",
++        include_bytes!("assets/01_button_background/large_button.png"),
++    ),
++    (
++        "bedrock/01_button_background/large_button_pressed",
++        include_bytes!("assets/01_button_background/large_button_pressed.png"),
++    ),
++    (
++        "bedrock/02_action_glyphs/attack",
++        include_bytes!("assets/02_action_glyphs/attack.png"),
++    ),
++    (
++        "bedrock/02_action_glyphs/attack_pressed",
++        include_bytes!("assets/02_action_glyphs/attack_pressed.png"),
++    ),
++    (
++        "bedrock/02_action_glyphs/interact",
++        include_bytes!("assets/02_action_glyphs/interact.png"),
++    ),
++    (
++        "bedrock/02_action_glyphs/interact_pressed",
++        include_bytes!("assets/02_action_glyphs/interact_pressed.png"),
++    ),
++    (
++        "bedrock/02_action_glyphs/jump",
++        include_bytes!("assets/02_action_glyphs/jump.png"),
++    ),
++    (
++        "bedrock/02_action_glyphs/jump_pressed",
++        include_bytes!("assets/02_action_glyphs/jump_pressed.png"),
++    ),
++    (
++        "bedrock/02_action_glyphs/sneak",
++        include_bytes!("assets/02_action_glyphs/sneak.png"),
++    ),
++    (
++        "bedrock/02_action_glyphs/sneak_pressed",
++        include_bytes!("assets/02_action_glyphs/sneak_pressed.png"),
++    ),
++    (
++        "bedrock/02_action_glyphs/sprint",
++        include_bytes!("assets/02_action_glyphs/sprint.png"),
++    ),
++    (
++        "bedrock/02_action_glyphs/sprint_pressed",
++        include_bytes!("assets/02_action_glyphs/sprint_pressed.png"),
++    ),
++    (
++        "bedrock/03_joystick/joystick_frame",
++        include_bytes!("assets/03_joystick/joystick_frame.png"),
++    ),
++    (
++        "bedrock/03_joystick/joystick_knob",
++        include_bytes!("assets/03_joystick/joystick_knob.png"),
++    ),
++    (
++        "bedrock/04_dpad/down",
++        include_bytes!("assets/04_dpad/down.png"),
++    ),
++    (
++        "bedrock/04_dpad/down_left",
++        include_bytes!("assets/04_dpad/down_left.png"),
++    ),
++    (
++        "bedrock/04_dpad/down_left_pressed",
++        include_bytes!("assets/04_dpad/down_left_pressed.png"),
++    ),
++    (
++        "bedrock/04_dpad/down_pressed",
++        include_bytes!("assets/04_dpad/down_pressed.png"),
++    ),
++    (
++        "bedrock/04_dpad/down_right",
++        include_bytes!("assets/04_dpad/down_right.png"),
++    ),
++    (
++        "bedrock/04_dpad/down_right_pressed",
++        include_bytes!("assets/04_dpad/down_right_pressed.png"),
++    ),
++    (
++        "bedrock/04_dpad/left",
++        include_bytes!("assets/04_dpad/left.png"),
++    ),
++    (
++        "bedrock/04_dpad/left_pressed",
++        include_bytes!("assets/04_dpad/left_pressed.png"),
++    ),
++    (
++        "bedrock/04_dpad/right",
++        include_bytes!("assets/04_dpad/right.png"),
++    ),
++    (
++        "bedrock/04_dpad/right_pressed",
++        include_bytes!("assets/04_dpad/right_pressed.png"),
++    ),
++    (
++        "bedrock/04_dpad/up",
++        include_bytes!("assets/04_dpad/up.png"),
++    ),
++    (
++        "bedrock/04_dpad/up_left",
++        include_bytes!("assets/04_dpad/up_left.png"),
++    ),
++    (
++        "bedrock/04_dpad/up_left_pressed",
++        include_bytes!("assets/04_dpad/up_left_pressed.png"),
++    ),
++    (
++        "bedrock/04_dpad/up_pressed",
++        include_bytes!("assets/04_dpad/up_pressed.png"),
++    ),
++    (
++        "bedrock/04_dpad/up_right",
++        include_bytes!("assets/04_dpad/up_right.png"),
++    ),
++    (
++        "bedrock/04_dpad/up_right_pressed",
++        include_bytes!("assets/04_dpad/up_right_pressed.png"),
++    ),
++    (
++        "bedrock/05_movement_extras/dismount",
++        include_bytes!("assets/05_movement_extras/dismount.png"),
++    ),
++    (
++        "bedrock/05_movement_extras/dismount_pressed",
++        include_bytes!("assets/05_movement_extras/dismount_pressed.png"),
++    ),
++    (
++        "bedrock/05_movement_extras/flyingascend",
++        include_bytes!("assets/05_movement_extras/flyingascend.png"),
++    ),
++    (
++        "bedrock/05_movement_extras/flyingascend_pressed",
++        include_bytes!("assets/05_movement_extras/flyingascend_pressed.png"),
++    ),
++    (
++        "bedrock/05_movement_extras/flyingdescend",
++        include_bytes!("assets/05_movement_extras/flyingdescend.png"),
++    ),
++    (
++        "bedrock/05_movement_extras/flyingdescend_pressed",
++        include_bytes!("assets/05_movement_extras/flyingdescend_pressed.png"),
++    ),
++    (
++        "bedrock/05_movement_extras/jump_dpad",
++        include_bytes!("assets/05_movement_extras/jump_dpad.png"),
++    ),
++    (
++        "bedrock/05_movement_extras/jump_dpad_pressed",
++        include_bytes!("assets/05_movement_extras/jump_dpad_pressed.png"),
++    ),
++    (
++        "bedrock/05_movement_extras/sneak_dpad",
++        include_bytes!("assets/05_movement_extras/sneak_dpad.png"),
++    ),
++    (
++        "bedrock/05_movement_extras/sneak_dpad_pressed",
++        include_bytes!("assets/05_movement_extras/sneak_dpad_pressed.png"),
++    ),
++    (
++        "bedrock/05_movement_extras/waterascend",
++        include_bytes!("assets/05_movement_extras/waterascend.png"),
++    ),
++    (
++        "bedrock/05_movement_extras/waterascend_pressed",
++        include_bytes!("assets/05_movement_extras/waterascend_pressed.png"),
++    ),
++    (
++        "bedrock/05_movement_extras/waterdescend",
++        include_bytes!("assets/05_movement_extras/waterdescend.png"),
++    ),
++    (
++        "bedrock/05_movement_extras/waterdescend_pressed",
++        include_bytes!("assets/05_movement_extras/waterdescend_pressed.png"),
++    ),
++    (
++        "bedrock/07_ui_misc/more-dots",
++        include_bytes!("assets/07_ui_misc/more-dots.png"),
++    ),
++    (
++        "bedrock/native_so/menu_bars_32",
++        include_bytes!("assets/native_so/menu_bars_32.png"),
++    ),
++    (
++        "bedrock/native_so/chat_bubble_32",
++        include_bytes!("assets/native_so/chat_bubble_32.png"),
++    ),
++    (
++        "bedrock/native_so/perspective",
++        include_bytes!("assets/native_so/perspective.png"),
++    ),
++    (
++        "bedrock/native_so/perspective_pressed",
++        include_bytes!("assets/native_so/perspective_pressed.png"),
++    ),
++    (
++        "bedrock/native_so/menu",
++        include_bytes!("assets/native_so/menu.png"),
++    ),
++    (
++        "bedrock/native_so/menu_pressed",
++        include_bytes!("assets/native_so/menu_pressed.png"),
++    ),
++    (
++        "bedrock/native_so/chat",
++        include_bytes!("assets/native_so/chat.png"),
++    ),
++    (
++        "bedrock/native_so/chat_pressed",
++        include_bytes!("assets/native_so/chat_pressed.png"),
++    ),
++    (
++        "bedrock/native_so/hide_ui",
++        include_bytes!("assets/native_so/hide_ui.png"),
++    ),
++    (
++        "bedrock/native_so/hide_ui_pressed",
++        include_bytes!("assets/native_so/hide_ui_pressed.png"),
++    ),
++    (
++        "bedrock/native_so/debug",
++        include_bytes!("assets/native_so/debug.png"),
++    ),
++    (
++        "bedrock/native_so/debug_pressed",
++        include_bytes!("assets/native_so/debug_pressed.png"),
++    ),
++    (
++        "bedrock/starling_open_source/camera",
++        include_bytes!("assets/starling_open_source/camera.png"),
++    ),
++    (
++        "bedrock/starling_open_source/camera_pressed",
++        include_bytes!("assets/starling_open_source/camera_pressed.png"),
++    ),
++    (
++        "bedrock/starling_open_source/chat",
++        include_bytes!("assets/starling_open_source/chat.png"),
++    ),
++    (
++        "bedrock/starling_open_source/chat_pressed",
++        include_bytes!("assets/starling_open_source/chat_pressed.png"),
++    ),
++    (
++        "bedrock/native_so/keyboard",
++        include_bytes!("assets/native_so/keyboard.png"),
++    ),
++    (
++        "bedrock/native_so/keyboard_pressed",
++        include_bytes!("assets/native_so/keyboard_pressed.png"),
++    ),
++    (
++        "bedrock/starling_open_source/custom_shield",
++        include_bytes!("assets/starling_open_source/custom_shield.png"),
++    ),
++    (
++        "bedrock/starling_open_source/custom_shield_pressed",
++        include_bytes!("assets/starling_open_source/custom_shield_pressed.png"),
++    ),
++    (
++        "bedrock/starling_open_source/debug",
++        include_bytes!("assets/starling_open_source/debug.png"),
++    ),
++    (
++        "bedrock/starling_open_source/debug_pressed",
++        include_bytes!("assets/starling_open_source/debug_pressed.png"),
++    ),
++    (
++        "bedrock/starling_open_source/offhand",
++        include_bytes!("assets/starling_open_source/offhand.png"),
++    ),
++    (
++        "bedrock/starling_open_source/offhand_pressed",
++        include_bytes!("assets/starling_open_source/offhand_pressed.png"),
++    ),
++];
++
++pub(super) fn sprite(
++    batch: &mut HudBatch,
++    atlas: &HudAtlas,
++    name: &str,
++    bounds: [f32; 4],
++    opacity: f32,
++) {
++    let [x, y, width, height] = bounds;
++    batch.sprite_scaled(
++        atlas,
++        name,
++        x,
++        y,
++        width,
++        height,
++        rgba(
++            255,
++            255,
++            255,
++            (opacity.clamp(0.0, 1.0) * 255.0).round() as u8,
++        ),
++    );
++}
++
++pub(super) fn button(
++    batch: &mut HudBatch,
++    atlas: &HudAtlas,
++    name: &str,
++    bounds: [f32; 4],
++    pressed: bool,
++    opacity: f32,
++) {
++    let held = format!("{name}_pressed");
++    let name = if pressed && atlas.sprites.contains_key(&held) {
++        &held
++    } else {
++        name
++    };
++    sprite(batch, atlas, name, bounds, opacity);
++}
++
++pub(super) fn panel(
++    batch: &mut HudBatch,
++    atlas: &HudAtlas,
++    bounds: [f32; 4],
++    pressed: bool,
++    opacity: f32,
++) {
++    let name = if pressed {
++        "bedrock/01_button_background/large_button_pressed"
++    } else {
++        "bedrock/01_button_background/large_button"
++    };
++    let Some(rect) = atlas.sprites.get(name).copied() else {
++        return;
++    };
++    let [x, y, width, height] = bounds;
++    let border = (height * 3.0 / 22.0).min(width / 3.0);
++    let dx = [x, x + border, x + width - border, x + width];
++    let dy = [y, y + border, y + height - border, y + height];
++    let us = [0.0, 3.0 / 70.0, 67.0 / 70.0, 1.0];
++    let vs = [0.0, 3.0 / 22.0, 19.0 / 22.0, 1.0];
++    for row in 0..3 {
++        for col in 0..3 {
++            let mut part = rect;
++            part.u0 = rect.u0 + (rect.u1 - rect.u0) * us[col];
++            part.u1 = rect.u0 + (rect.u1 - rect.u0) * us[col + 1];
++            part.v0 = rect.v0 + (rect.v1 - rect.v0) * vs[row];
++            part.v1 = rect.v0 + (rect.v1 - rect.v0) * vs[row + 1];
++            batch.rect_uv(
++                dx[col],
++                dy[row],
++                dx[col + 1] - dx[col],
++                dy[row + 1] - dy[row],
++                part,
++                rgba(255, 255, 255, (opacity * 255.0).round() as u8),
++            );
++        }
++    }
++}
++
++/// Draw just the original direction glyph, excluding its surrounding button.
++pub(super) fn down_glyph(batch: &mut HudBatch, atlas: &HudAtlas, bounds: [f32; 4], opacity: f32) {
++    let Some(mut rect) = atlas.sprites.get("bedrock/04_dpad/down").copied() else {
++        return;
++    };
++    let width = rect.u1 - rect.u0;
++    let height = rect.v1 - rect.v0;
++    rect.u1 = rect.u0 + width * 17.0 / 22.0;
++    rect.u0 += width * 5.0 / 22.0;
++    rect.v1 = rect.v0 + height * 16.0 / 22.0;
++    rect.v0 += height * 7.0 / 22.0;
++    let [x, y, w, h] = bounds;
++    batch.rect_uv(
++        x,
++        y,
++        w,
++        h,
++        rect,
++        rgba(255, 255, 255, (opacity * 255.0).round() as u8),
++    );
++}
+diff --git a/crates/horizon-client-render/src/touch/pixel.rs b/crates/horizon-client-render/src/touch/pixel.rs
+new file mode 100644
+--- /dev/null
++++ b/crates/horizon-client-render/src/touch/pixel.rs
+@@ -0,0 +1,21 @@
++//! Movement and player-state icons used by the Bedrock texture mapping.
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub(super) enum Icon {
++    Forward,
++    Back,
++    Left,
++    Right,
++    ForwardLeft,
++    ForwardRight,
++    BackLeft,
++    BackRight,
++    Jump,
++    Sneak,
++    Sneaking,
++    Stand,
++    FlyUp,
++    FlyDown,
++    SwimUp,
++    SwimDown,
++    Sprint,
++}
+diff --git a/crates/horizon-client-render/src/touch/pixel_controls.rs b/crates/horizon-client-render/src/touch/pixel_controls.rs
+new file mode 100644
+--- /dev/null
++++ b/crates/horizon-client-render/src/touch/pixel_controls.rs
+@@ -0,0 +1,1056 @@
++//! Geometry and player-state wiring shared by the experimental controls' input and drawing.
++use super::{Control, Placement, Role, TouchControls, bedrock, hit, layout, pixel};
++use crate::gamepad::PadState;
++use crate::hud::{HudAtlas, HudBatch};
++use pixel::Icon;
++
++const DIRECTIONS: [(u8, u8, Icon, [f32; 2]); 8] = [
++    (1, 0, Icon::Forward, [0.0, 1.0]),
++    (0, 1, Icon::Left, [-1.0, 0.0]),
++    (2, 1, Icon::Right, [1.0, 0.0]),
++    (1, 2, Icon::Back, [0.0, -1.0]),
++    (0, 0, Icon::ForwardLeft, [-1.0, 1.0]),
++    (2, 0, Icon::ForwardRight, [1.0, 1.0]),
++    (0, 2, Icon::BackLeft, [-1.0, -1.0]),
++    (2, 2, Icon::BackRight, [1.0, -1.0]),
++];
++
++impl TouchControls {
++    /// Feed the real local player's state before polling touches and drawing the HUD.
++    pub fn set_player_context(
++        &mut self,
++        flying: bool,
++        swimming: bool,
++        mounted: bool,
++        sneaking: bool,
++    ) {
++        if (flying, swimming, mounted) != (self.vertical_movement, self.swimming, self.mounted) {
++            self.pixel_sneak_latched = false;
++            self.last_sneak_tap = None;
++            if self.settings.experimental_pixel_touch {
++                self.toggled.remove(&(Control::Sneak as usize));
++                self.pending.set(crate::gamepad::Button::RightStick, false);
++                for (role, _) in self.fingers.values_mut() {
++                    if let Role::PixelSneakTap { valid, .. } = role {
++                        *valid = false;
++                    }
++                }
++            }
++        }
++        self.vertical_movement = flying;
++        self.swimming = swimming;
++        self.mounted = mounted;
++        self.sneaking = sneaking;
++    }
++
++    /// The pad occupies three square cells and keeps a margin around the screen edges.
++    pub(super) fn pixel_placement(&self, control: Control) -> Placement {
++        let aspect = self.aspect().max(0.1);
++        let mut saved = self.settings.placement(control);
++        let top_controls = [
++            Control::Pause,
++            Control::Chat,
++            Control::Settings,
++            Control::Debug,
++            Control::Perspective,
++        ];
++        if let Some(index) = top_controls.iter().position(|key| *key == control) {
++            saved.size = (0.075 * self.settings.button_scale).min(aspect * 0.15);
++            saved.width = saved.size;
++            saved.center = [
++                0.5 + (index as f32 - 2.0) * saved.size * 1.04 / aspect,
++                saved.size / 2.0 + 0.012,
++            ];
++            return saved;
++        }
++        if !matches!(
++            control,
++            Control::Move
++                | Control::Jump
++                | Control::Sneak
++                | Control::Sprint
++                | Control::Attack
++                | Control::Use
++        ) {
++            return self.fit(saved);
++        }
++        let margin = 0.025;
++        let vertical = self.vertical_movement || self.swimming;
++        let attack = self.visible(Control::Attack);
++        let use_button = self.visible(Control::Use);
++        // Reserve descent in every state so ascent keeps the ground jump anchor.
++        let count = 2 + usize::from(attack) + usize::from(use_button);
++        let top = [
++            Control::Chat,
++            Control::Pause,
++            Control::Settings,
++            Control::Debug,
++            Control::Perspective,
++            Control::Keyboard,
++        ]
++        .into_iter()
++        .filter(|&key| self.visible(key))
++        .map(|key| self.placement(key))
++        .filter(|placement| placement.center[1] < 0.3)
++        .map(|placement| placement.center[1] + placement.size / 2.0 + margin)
++        .fold(margin, f32::max);
++        let mut pad = self.settings.placement(Control::Move);
++        pad.size = (pad.size.max(0.48) * self.settings.button_scale)
++            .min(0.66)
++            .min(aspect * 0.54);
++        let margin_x = (margin / aspect).min(0.025);
++        let bank_half = pad.size / aspect / 6.0;
++        let bank_x = self.settings.placement(Control::Jump).center[0]
++            .clamp(bank_half + margin_x, 1.0 - bank_half - margin_x);
++        let bottom_edge = [Control::Inventory, Control::Offhand, Control::Shield]
++            .into_iter()
++            .filter(|&key| self.visible(key))
++            .map(|key| self.placement(key))
++            .filter(|placement| {
++                let [x, _, w, _] = placement.rect(aspect);
++                placement.center[1] > 0.5 && x < bank_x + bank_half && x + w > bank_x - bank_half
++            })
++            .map(|placement| placement.center[1] - placement.size / 2.0 - margin)
++            .fold(1.0 - margin, f32::min);
++        let bank_size = (bottom_edge - top) / (count as f32 + (count - 1) as f32 * 0.04);
++        pad.size = pad.size.min(bank_size * 3.0);
++        pad.width = pad.size;
++        let half = [pad.size / aspect / 2.0, pad.size / 2.0];
++        pad.center[0] = pad.center[0].clamp(half[0] + margin_x, 1.0 - half[0] - margin_x);
++        pad.center[1] = pad.center[1].clamp(half[1] + margin, 1.0 - half[1] - margin);
++        if control == Control::Move {
++            return pad;
++        }
++        let mut button = self.settings.placement(control);
++        button.size = pad.size / 3.0;
++        button.width = button.size;
++        if control == Control::Sneak
++            && self.settings.dpad()
++            && !self.vertical_movement
++            && !self.swimming
++            && !self.mounted
++        {
++            button.center = pad.center;
++            return button;
++        }
++        if control == Control::Sprint {
++            let half = [button.size / aspect / 2.0, button.size / 2.0];
++            button.center[0] = button.center[0].clamp(half[0] + margin_x, 1.0 - half[0] - margin_x);
++            button.center[1] = button.center[1].clamp(half[1] + margin, 1.0 - half[1] - margin);
++            let jump = self.pixel_placement(Control::Jump);
++            let sneak = self.pixel_placement(Control::Sneak);
++            let spacing = button.size * 1.04;
++            let [x, y, w, h] = button.rect(aspect);
++            let [pad_x, pad_y, pad_w, pad_h] = pad.rect(aspect);
++            let overlaps_pad =
++                x < pad_x + pad_w && x + w > pad_x && y < pad_y + pad_h && y + h > pad_y;
++            if overlaps_pad
++                || [jump, sneak].into_iter().any(|action| {
++                    (button.center[0] - action.center[0]).abs() * aspect < spacing
++                        && (button.center[1] - action.center[1]).abs() < spacing
++                })
++            {
++                button.center[0] = if jump.center[0] >= 0.5 {
++                    jump.center[0] - spacing / aspect
++                } else {
++                    jump.center[0] + spacing / aspect
++                };
++                button.center[0] =
++                    button.center[0].clamp(half[0] + margin_x, 1.0 - half[0] - margin_x);
++            }
++            return button;
++        }
++        // Keep ascent at the ground jump anchor, with descent below it.
++        let jump = self.settings.placement(Control::Jump);
++        if control == Control::Sneak && !self.settings.dpad() && !vertical && !self.mounted {
++            return self.fit(saved);
++        }
++        if matches!(control, Control::Jump | Control::Sneak) {
++            button.center = jump.center;
++        }
++        let half = [button.size / aspect / 2.0, button.size / 2.0];
++        button.center[0] = button.center[0].clamp(half[0] + margin_x, 1.0 - half[0] - margin_x);
++        let spacing = button.size * 1.04;
++        let maximum_bottom = bottom_edge - half[1] - spacing;
++        let minimum_bottom = (half[1] + top + (count - 2) as f32 * spacing).min(maximum_bottom);
++        let bottom = jump.center[1].clamp(minimum_bottom, maximum_bottom);
++        let index = match control {
++            Control::Sneak if vertical || self.mounted => -1,
++            Control::Attack => 1,
++            Control::Use => 1 + i32::from(attack),
++            _ => 0,
++        };
++        if vertical && control == Control::Sneak {
++            // Keep descent below ascent. The ascent centre is `bottom`; using a
++            // second UI margin here reduced the gap to half a button height.
++            button.center[1] = (bottom + spacing).min(1.0 - half[1] - margin);
++        } else {
++            button.center[1] =
++                (bottom - index as f32 * spacing).clamp(half[1] + margin, 1.0 - half[1] - margin);
++        }
++        button
++    }
++
++    fn boat_paddles(&self) -> [[f32; 4]; 2] {
++        let [x, y, w, h] = self.placement(Control::Move).rect(self.aspect());
++        [
++            [x, y + h / 2.0, w / 3.0, h / 3.0],
++            [x + w * 2.0 / 3.0, y + h / 2.0, w / 3.0, h / 3.0],
++        ]
++    }
++
++    fn pixel_cell(&self, column: u8, row: u8) -> [f32; 4] {
++        let [x, y, w, h] = self.pixel_placement(Control::Move).rect(self.aspect());
++        let mut rect = [
++            x + f32::from(column) * w / 3.0,
++            y + f32::from(row) * h / 3.0,
++            w / 3.0,
++            h / 3.0,
++        ];
++        rect
++    }
++
++    pub(super) fn pixel_move_vector(&self, point: [f32; 2]) -> [f32; 2] {
++        DIRECTIONS
++            .iter()
++            .find(|(column, row, _, _)| layout::contains(self.pixel_cell(*column, *row), point))
++            .map_or([0.0; 2], |(_, _, _, vector)| *vector)
++    }
++
++    pub(super) fn pixel_control_at(&self, point: [f32; 2]) -> Option<Control> {
++        Control::ALL.into_iter().rev().find(|&control| {
++            if !self.visible(control) {
++                return false;
++            }
++            if control == Control::Move {
++                if self.boat {
++                    return self
++                        .boat_paddles()
++                        .iter()
++                        .any(|rect| layout::contains(*rect, point));
++                }
++                if !self.settings.dpad() {
++                    return if self.dynamic_joystick() {
++                        !self.moving() && layout::contains(self.dynamic_area(), point)
++                    } else {
++                        hit(self.placement(Control::Move).rect(self.aspect()), point)
++                    };
++                }
++                let longitudinal = self.state().left[1];
++                return DIRECTIONS
++                    .iter()
++                    .enumerate()
++                    .any(|(index, (column, row, _, vector))| {
++                        (index < 4 || longitudinal * vector[1] > 0.2)
++                            && layout::contains(self.pixel_cell(*column, *row), point)
++                    });
++            }
++            let rect = self.placement(control).rect(self.aspect());
++            if matches!(
++                control,
++                Control::Jump | Control::Sneak | Control::Sprint | Control::Attack | Control::Use
++            ) {
++                layout::contains(rect, point)
++            } else if Self::auxiliary_control(control) {
++                layout::contains(rect, point)
++            } else {
++                hit(rect, point)
++            }
++        })
++    }
++
++    pub(super) fn draw_pixel_move(&self, batch: &mut HudBatch, atlas: &HudAtlas, state: &PadState) {
++        let opacity = self.pixel_placement(Control::Move).opacity;
++        if self.boat {
++            for (index, rect) in self.boat_paddles().into_iter().enumerate() {
++                let bounds = [
++                    rect[0] * batch.width,
++                    rect[1] * batch.height,
++                    rect[2] * batch.width,
++                    rect[3] * batch.height,
++                ];
++                let pressed = self
++                    .fingers
++                    .values()
++                    .any(|(role, _)| matches!(role, Role::Paddle(left) if *left == (index == 0)));
++                let name = if index == 0 {
++                    "bedrock/04_dpad/left"
++                } else {
++                    "bedrock/04_dpad/right"
++                };
++                bedrock::button(batch, atlas, name, bounds, pressed, opacity);
++            }
++            return;
++        }
++        if !self.settings.dpad() {
++            let home = self.placement(Control::Move);
++            let anchor = self.fingers.values().find_map(|(role, _)| {
++                if let Role::Move(anchor) = role {
++                    Some(*anchor)
++                } else {
++                    None
++                }
++            });
++            if self.dynamic_joystick() && anchor.is_none() {
++                return;
++            }
++            let center = if self.dynamic_joystick() {
++                anchor.unwrap_or(home.center)
++            } else {
++                home.center
++            };
++            let rect = Placement { center, ..home }.rect(self.aspect());
++            let bounds = [
++                rect[0] * batch.width,
++                rect[1] * batch.height,
++                rect[2] * batch.width,
++                rect[3] * batch.height,
++            ];
++            bedrock::sprite(
++                batch,
++                atlas,
++                "bedrock/03_joystick/joystick_frame",
++                bounds,
++                opacity,
++            );
++            let size = bounds[2].min(bounds[3]);
++            let knob = [
++                center[0] * batch.width + state.left[0] * size / 4.0 - size / 4.0,
++                center[1] * batch.height - state.left[1] * size / 4.0 - size / 4.0,
++                size / 2.0,
++                size / 2.0,
++            ];
++            bedrock::sprite(
++                batch,
++                atlas,
++                "bedrock/03_joystick/joystick_knob",
++                knob,
++                opacity,
++            );
++            return;
++        }
++        for (index, (column, row, icon, vector)) in DIRECTIONS.into_iter().enumerate() {
++            if index >= 4 && state.left[1] * vector[1] <= 0.2 {
++                continue;
++            }
++            let rect = self.pixel_cell(column, row);
++            let bounds = [
++                rect[0] * batch.width,
++                rect[1] * batch.height,
++                rect[2] * batch.width,
++                rect[3] * batch.height,
++            ];
++            let pressed = (vector[0] == 0.0 || state.left[0] == vector[0])
++                && (vector[1] == 0.0 || state.left[1] == vector[1]);
++            let name = match icon {
++                Icon::Forward => "up",
++                Icon::Back => "down",
++                Icon::Left => "left",
++                Icon::Right => "right",
++                Icon::ForwardLeft => "up_left",
++                Icon::ForwardRight => "up_right",
++                Icon::BackLeft => "down_left",
++                _ => "down_right",
++            };
++            bedrock::button(
++                batch,
++                atlas,
++                &format!("bedrock/04_dpad/{name}"),
++                bounds,
++                pressed,
++                opacity,
++            );
++        }
++    }
++
++    fn pixel_icon(&self, control: Control) -> Option<Icon> {
++        Some(match control {
++            Control::Jump if self.swimming && !self.vertical_movement => Icon::SwimUp,
++            Control::Jump if self.vertical_movement => Icon::FlyUp,
++            Control::Jump => Icon::Jump,
++            Control::Sneak if self.mounted => Icon::Stand,
++            Control::Sneak if self.swimming && !self.vertical_movement => Icon::SwimDown,
++            Control::Sneak if self.vertical_movement => Icon::FlyDown,
++            Control::Sneak if self.sneaking || self.pixel_sneak_latched => Icon::Sneaking,
++            Control::Sneak => Icon::Sneak,
++            Control::Sprint => Icon::Sprint,
++            _ => return None,
++        })
++    }
++
++    pub(super) fn draw_pixel_button(
++        &self,
++        batch: &mut HudBatch,
++        atlas: &HudAtlas,
++        control: Control,
++        bounds: [f32; 4],
++        pressed: bool,
++    ) -> bool {
++        let name = match self.pixel_icon(control) {
++            Some(Icon::SwimUp) => "05_movement_extras/waterascend",
++            Some(Icon::FlyUp) => "05_movement_extras/flyingascend",
++            Some(Icon::Jump) => "02_action_glyphs/jump",
++            Some(Icon::Stand) => "05_movement_extras/dismount",
++            Some(Icon::SwimDown) => "05_movement_extras/waterdescend",
++            Some(Icon::FlyDown) => "05_movement_extras/flyingdescend",
++            Some(Icon::Sneak | Icon::Sneaking) => "02_action_glyphs/sneak",
++            Some(Icon::Sprint) => "02_action_glyphs/sprint",
++            _ => match control {
++                Control::Attack => "02_action_glyphs/attack",
++                Control::Use => "02_action_glyphs/interact",
++                Control::Chat => "native_so/chat",
++                Control::Debug => "native_so/debug",
++                Control::Perspective => "native_so/perspective",
++                Control::Pause => "native_so/menu",
++                Control::Settings => "native_so/hide_ui",
++                Control::Offhand => "starling_open_source/offhand",
++                Control::Shield => "starling_open_source/custom_shield",
++                Control::Keyboard => "native_so/keyboard",
++                Control::Move => return false,
++                _ => "",
++            },
++        };
++        let opacity = self.placement(control).opacity;
++        let latched = control == Control::Sneak
++            && !self.vertical_movement
++            && !self.swimming
++            && !self.mounted
++            && (self.sneaking || self.pixel_sneak_latched);
++        if control == Control::Inventory {
++            bedrock::panel(batch, atlas, bounds, pressed, opacity);
++            let [x, y, width, height] = bounds;
++            let glyph_height = height * 0.15;
++            let glyph_bounds = [
++                x + width * 0.2,
++                y + (height - glyph_height) / 2.0,
++                width * 0.6,
++                glyph_height,
++            ];
++            bedrock::sprite(batch, atlas, "bedrock/07_ui_misc/more-dots", glyph_bounds, opacity);
++        } else {
++            bedrock::button(
++                batch,
++                atlas,
++                &format!("bedrock/{name}"),
++                bounds,
++                (pressed && !self.double_tap_sneak(control)) || latched,
++                opacity,
++            );
++        }
++        if control == Control::Jump && self.mount_can_jump && self.mount_jump_charge > 0.0 {
++            let [x, y, width, height] = bounds;
++            batch.fill(
++                atlas,
++                x + width * 0.1,
++                y + height * 0.82,
++                width * 0.8 * self.mount_jump_charge.clamp(0.0, 1.0),
++                height * 0.06,
++                crate::hud::rgba(90, 230, 110, 240),
++            );
++        }
++        if control == Control::Use
++            && let Some(label) = self.context_label.as_ref()
++        {
++            let [x, y, width, height] = bounds;
++            let text_width = HudBatch::text_width(atlas, label);
++            let tx = (x + (width - text_width) / 2.0)
++                .clamp(2.0, (batch.width - text_width - 2.0).max(2.0));
++            batch.fill(
++                atlas,
++                tx - 2.0,
++                y + height + 1.0,
++                text_width + 4.0,
++                11.0,
++                crate::hud::rgba(0, 0, 0, 150),
++            );
++            batch.text(
++                atlas,
++                label,
++                tx,
++                y + height + 2.0,
++                crate::hud::rgba(255, 255, 255, 255),
++                true,
++            );
++        }
++        true
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    use crate::gamepad::Button;
++    use crate::touch::Mode;
++
++    fn controls() -> TouchControls {
++        let mut controls = TouchControls::default();
++        controls.viewport(844, 390);
++        controls.settings.experimental_pixel_touch = true;
++        controls
++    }
++
++    fn center(rect: [f32; 4]) -> [f32; 2] {
++        [rect[0] + rect[2] / 2.0, rect[1] + rect[3] / 2.0]
++    }
++
++    #[test]
++    fn pixel_default_and_launcher_key_are_backward_compatible() {
++        let mut settings: layout::Settings = serde_json::from_str("{}").unwrap();
++        assert!(!settings.experimental_pixel_touch);
++        let folder = tempfile::tempdir().unwrap();
++        let path = folder.path().join("keymap.json");
++        std::fs::write(
++            &path,
++            r#"{"experimentalPixelTouch":true,"touchMode":"tap","dynamicJoystick":true}"#,
++        )
++        .unwrap();
++        settings.apply_launcher_keymap(&path);
++        assert!(settings.experimental_pixel_touch);
++        assert_eq!(settings.mode, Mode::Tap);
++        assert!(settings.dynamic_joystick);
++        settings.save(&path).unwrap();
++        assert_eq!(layout::Settings::load(&path), settings);
++    }
++
++    #[test]
++    fn pixel_fingers_move_slide_jump_and_cancel_independently() {
++        let mut controls = controls();
++        controls.settings.dynamic_joystick = true;
++        let forward = center(controls.pixel_cell(1, 0));
++        controls.update(1, forward, true, false);
++        assert_eq!(controls.state().left, [0.0, 1.0]);
++        let diagonal = center(controls.pixel_cell(2, 0));
++        controls.update(1, diagonal, false, false);
++        assert_eq!(controls.state().left, [1.0, 1.0]);
++        let jump = controls.placement(Control::Jump).center;
++        controls.update(2, jump, true, false);
++        assert!(controls.poll_state().held(Button::South));
++        controls.update(3, [0.55, 0.35], true, false);
++        assert_ne!(controls.update(3, [0.60, 0.40], false, false), [0.0; 2]);
++        controls.cancel(1);
++        assert_eq!(controls.state().left, [0.0; 2]);
++        assert!(controls.state().held(Button::South));
++        controls.update(2, jump, false, true);
++        assert!(!controls.poll_state().held(Button::South));
++        assert!(controls.owns_pointer(3));
++    }
++
++    #[test]
++    fn pixel_corners_appear_with_forward_and_the_airborne_center_stays_open() {
++        let mut controls = controls();
++        let corner = center(controls.pixel_cell(0, 0));
++        assert_ne!(controls.control_at(corner), Some(Control::Move));
++        controls.update(1, center(controls.pixel_cell(1, 0)), true, false);
++        assert_eq!(controls.control_at(corner), Some(Control::Move));
++        let middle = controls.placement(Control::Move).center;
++        assert_eq!(controls.control_at(middle), Some(Control::Sneak));
++        controls.set_player_context(true, false, false, false);
++        assert_eq!(controls.control_at(middle), None);
++    }
++
++    #[test]
++    fn pixel_smaller_corners_touch_both_adjacent_direction_keys() {
++        for (width, height) in [(844, 390), (375, 812), (1194, 834), (768, 1024)] {
++            for left in [false, true] {
++                for scale in [0.5, 1.0, 2.5] {
++                    let mut controls = controls();
++                    controls.viewport(width, height);
++                    controls.settings.left_handed = left;
++                    controls.settings.button_scale = scale;
++                    for row in [0, 2] {
++                        let forward = controls.pixel_cell(1, row);
++                        controls.update(1, center(forward), true, false);
++                        for column in [0, 2] {
++                            let corner = controls.pixel_cell(column, row);
++                            let side = controls.pixel_cell(column, 1);
++                            assert!((corner[2] - forward[2]).abs() < 1e-6);
++                            assert!((corner[3] - side[3]).abs() < 1e-6);
++                            assert!(
++                                (corner[2] * width as f32 - corner[3] * height as f32).abs()
++                                    < 0.001
++                            );
++                            let horizontal_gap = if column == 0 {
++                                forward[0] - (corner[0] + corner[2])
++                            } else {
++                                corner[0] - (forward[0] + forward[2])
++                            };
++                            let vertical_gap = if row == 0 {
++                                side[1] - (corner[1] + corner[3])
++                            } else {
++                                corner[1] - (side[1] + side[3])
++                            };
++                            assert!(horizontal_gap.abs() < 1e-6);
++                            assert!(vertical_gap.abs() < 1e-6);
++                            assert_eq!(controls.control_at(center(corner)), Some(Control::Move));
++                            assert_eq!(
++                                controls.pixel_move_vector(center(corner)),
++                                [f32::from(column) - 1.0, 1.0 - f32::from(row)]
++                            );
++                        }
++                        controls.cancel(1);
++                    }
++                }
++            }
++        }
++    }
++
++    #[test]
++    fn pixel_backward_corners_follow_backward_movement_and_release() {
++        for (column, vector) in [(0, [-1.0, -1.0]), (2, [1.0, -1.0])] {
++            let mut controls = controls();
++            let corner = center(controls.pixel_cell(column, 2));
++            assert_ne!(controls.control_at(corner), Some(Control::Move));
++            controls.update(1, center(controls.pixel_cell(1, 2)), true, false);
++            assert_eq!(controls.control_at(corner), Some(Control::Move));
++            assert_ne!(
++                controls.control_at(center(controls.pixel_cell(column, 0))),
++                Some(Control::Move)
++            );
++            controls.update(1, corner, false, false);
++            assert_eq!(controls.poll_state().left, vector);
++            let jump = controls.placement(Control::Jump).center;
++            controls.update(2, jump, true, false);
++            assert!(controls.poll_state().held(Button::South));
++            controls.update(1, corner, false, true);
++            assert_eq!(controls.poll_state().left, [0.0; 2]);
++            assert_ne!(controls.control_at(corner), Some(Control::Move));
++            assert!(controls.state().held(Button::South));
++        }
++    }
++
++    #[test]
++    fn pixel_double_tap_latches_crouch_and_vertical_context_releases_it() {
++        let mut controls = controls();
++        let sneak = controls.placement(Control::Sneak).center;
++        controls.update(1, sneak, true, false);
++        // A held first tap starts the sequence but is not crouching yet, so
++        // it must not draw the pressed texture.
++        assert_eq!(controls.fingers.len(), 1);
++        assert!(!controls.pixel_sneak_latched);
++        assert_eq!(controls.pixel_icon(Control::Sneak), Some(Icon::Sneak));
++        controls.update(1, sneak, false, true);
++        assert!(!controls.poll_state().held(Button::RightStick));
++        assert_eq!(controls.pixel_icon(Control::Sneak), Some(Icon::Sneak));
++        controls.update(2, sneak, true, false);
++        controls.update(2, sneak, false, true);
++        assert!(controls.poll_state().held(Button::RightStick));
++        assert_eq!(controls.pixel_icon(Control::Sneak), Some(Icon::Sneaking));
++        controls.set_player_context(false, true, false, false);
++        assert!(!controls.poll_state().held(Button::RightStick));
++        assert!(!controls.pixel_sneak_latched);
++        let down = controls.placement(Control::Sneak).center;
++        controls.update(3, down, true, false);
++        assert!(controls.poll_state().held(Button::RightStick));
++        controls.cancel(3);
++        assert!(!controls.poll_state().held(Button::RightStick));
++        controls.clear();
++        assert_eq!(controls.state(), PadState::default());
++    }
++
++    #[test]
++    fn pixel_icons_and_vertical_layout_follow_player_state() {
++        let mut controls = controls();
++        for (flying, swimming, mounted, sneak, up, down) in [
++            (false, false, false, false, Icon::Jump, Icon::Sneak),
++            (false, false, false, true, Icon::Jump, Icon::Sneaking),
++            (true, false, false, false, Icon::FlyUp, Icon::FlyDown),
++            (false, true, false, false, Icon::SwimUp, Icon::SwimDown),
++            (false, false, true, false, Icon::Jump, Icon::Stand),
++        ] {
++            controls.set_player_context(flying, swimming, mounted, sneak);
++            assert_eq!(controls.pixel_icon(Control::Jump), Some(up));
++            assert_eq!(controls.pixel_icon(Control::Sneak), Some(down));
++            let jump = controls.placement(Control::Jump);
++            let sneak = controls.placement(Control::Sneak);
++            if flying || swimming {
++                assert_eq!(jump.center[0], sneak.center[0]);
++                assert!(jump.center[1] + jump.size / 2.0 < sneak.center[1] - sneak.size / 2.0);
++            }
++        }
++    }
++
++    #[test]
++    fn pixel_layout_stays_square_and_inside_phone_and_tablet_surfaces() {
++        for (width, height) in [(844, 390), (375, 812), (1194, 834), (768, 1024), (240, 320)] {
++            for left in [false, true] {
++                for scale in [0.5, 1.0, 2.5] {
++                    let mut controls = controls();
++                    controls.viewport(width, height);
++                    controls.settings.left_handed = left;
++                    controls.settings.button_scale = scale;
++                    let ground_jump = controls.placement(Control::Jump);
++                    for vertical in [false, true] {
++                        controls.set_player_context(vertical, false, false, false);
++                        assert_eq!(controls.placement(Control::Jump), ground_jump);
++                        for control in [
++                            Control::Move,
++                            Control::Jump,
++                            Control::Sneak,
++                            Control::Sprint,
++                        ] {
++                            let [x, y, w, h] = controls.placement(control).rect(controls.aspect());
++                            assert!(x >= 0.0 && y >= 0.0 && x + w <= 1.00001 && y + h <= 1.00001);
++                            assert!((w * width as f32 - h * height as f32).abs() < 0.001);
++                        }
++                        controls.set_player_context(false, vertical, false, false);
++                        assert_eq!(controls.placement(Control::Jump), ground_jump);
++                    }
++                }
++            }
++        }
++    }
++
++    #[test]
++    fn pixel_action_buttons_keep_independent_targets() {
++        let folder = tempfile::tempdir().unwrap();
++        let path = folder.path().join("keymap.json");
++        std::fs::write(
++            &path,
++            r#"{
++            "experimentalPixelTouch": true,
++            "touchMode": "crosshair",
++            "layout": {
++                "move": {"x":0.14,"y":0.74,"size":0.28},
++                "jump": {"x":0.86,"y":0.78,"size":0.15},
++                "sneak": {"x":0.72,"y":0.88,"size":0.09},
++                "sprint": {"x":0.30,"y":0.90,"size":0.07},
++                "attack": {"x":0.93,"y":0.62,"size":0.13},
++                "use": {"x":0.78,"y":0.64,"size":0.12},
++                "inventory": {"x":0.76,"y":0.12,"size":0.065},
++                "chat": {"x":0.84,"y":0.12,"size":0.065},
++                "pause": {"x":0.92,"y":0.12,"size":0.065},
++                "keyboard": {"x":0.66,"y":0.12,"size":0.065}
++            },
++            "hidden": ["settings", "debug", "perspective", "offhand", "shield"]
++        }"#,
++        )
++        .unwrap();
++        let mut launcher = layout::Settings::default();
++        launcher.apply_launcher_keymap(&path);
++        for settings in [layout::Settings::default(), launcher] {
++            for (width, height) in [(844, 390), (375, 812), (1194, 834), (768, 1024), (240, 320)] {
++                for left in [false, true] {
++                    for scale in [0.5, 1.0, 2.5] {
++                        for (flying, swimming) in [(false, false), (true, false), (false, true)] {
++                            let mut controls = controls();
++                            controls.settings = settings.clone();
++                            controls.settings.experimental_pixel_touch = true;
++                            controls.settings.left_handed = left;
++                            controls.settings.button_scale = scale;
++                            controls.viewport(width, height);
++                            controls.set_player_context(flying, swimming, false, false);
++                            for control in [
++                                Control::Jump,
++                                Control::Sneak,
++                                Control::Sprint,
++                                Control::Attack,
++                                Control::Use,
++                            ] {
++                                if !controls.visible(control) {
++                                    continue;
++                                }
++                                let point = controls.placement(control).center;
++                                assert_eq!(
++                                    controls.control_at(point),
++                                    Some(control),
++                                    "{control:?} at {width}x{height}, scale {scale}, left {left}, flying {flying}, swimming {swimming}"
++                                );
++                            }
++                        }
++                    }
++                }
++            }
++        }
++    }
++
++    #[test]
++    fn pixel_context_changes_release_saved_toggle_descent() {
++        for (flying, swimming, mounted) in [
++            (true, false, false),
++            (false, true, false),
++            (false, false, true),
++        ] {
++            let mut controls = controls();
++            controls
++                .settings
++                .toggle_buttons
++                .push(Control::Sneak as usize);
++            controls.set_player_context(flying, swimming, mounted, false);
++            let down = controls.placement(Control::Sneak).center;
++            controls.update(1, down, true, false);
++            controls.update(1, down, false, true);
++            assert!(controls.poll_state().held(Button::RightStick));
++            controls.set_player_context(false, false, false, false);
++            assert!(!controls.poll_state().held(Button::RightStick));
++            assert!(!controls.toggled.contains(&(Control::Sneak as usize)));
++            let sneak = controls.placement(Control::Sneak).center;
++            for id in [2, 3] {
++                controls.update(id, sneak, true, false);
++                controls.update(id, sneak, false, true);
++            }
++            assert!(controls.poll_state().held(Button::RightStick));
++            for id in [4, 5] {
++                controls.update(id, sneak, true, false);
++                controls.update(id, sneak, false, true);
++            }
++            assert!(!controls.poll_state().held(Button::RightStick));
++        }
++    }
++
++    #[test]
++    fn pixel_hiding_and_disabling_follow_the_saved_settings() {
++        let mut controls = controls();
++        let jump = controls.placement(Control::Jump).center;
++        controls.settings.button_visibility[Control::Jump as usize] = layout::HIDDEN;
++        assert_ne!(controls.control_at(jump), Some(Control::Jump));
++        controls.settings.dynamic_joystick = true;
++        controls.settings.mode = Mode::Tap;
++        assert!(!controls.dynamic_joystick());
++        controls.settings.experimental_pixel_touch = false;
++        assert!(controls.dynamic_joystick());
++        assert_eq!(controls.settings.mode, Mode::Tap);
++    }
++    #[test]
++    fn bedrock_choices_load_independently_and_select_the_matching_layout() {
++        let folder = tempfile::tempdir().unwrap();
++        let path = folder.path().join("keymap.json");
++        for joystick in [false, true] {
++            for crosshair in [false, true] {
++                let movement = if joystick { "joystick" } else { "dpad" };
++                let interaction = if crosshair { "crosshair" } else { "tap" };
++                std::fs::write(
++                    &path,
++                    serde_json::json!({
++                        "experimentalPixelTouch": true,
++                        "bedrockMovement": movement,
++                        "bedrockInteraction": interaction,
++                        "touchMode": "dpad",
++                        "splitControls": true,
++                    })
++                    .to_string(),
++                )
++                .unwrap();
++                let mut controls = controls();
++                controls.settings.apply_launcher_keymap(&path);
++                assert_eq!(controls.settings.dpad(), !joystick);
++                assert_eq!(controls.settings.crosshair(), crosshair);
++                assert_eq!(controls.world_gestures(), !crosshair);
++                assert_eq!(
++                    controls.settings.layout_mode(),
++                    if !joystick {
++                        Mode::Dpad
++                    } else if crosshair {
++                        Mode::Crosshair
++                    } else {
++                        Mode::Tap
++                    }
++                );
++                assert_eq!(controls.visible(Control::Attack), crosshair);
++                controls.settings.save(&path).unwrap();
++                assert_eq!(layout::Settings::load(&path), controls.settings);
++                controls.settings.experimental_pixel_touch = false;
++                assert!(controls.settings.crosshair());
++                assert!(controls.settings.dpad());
++            }
++        }
++    }
++
++    #[test]
++    fn bedrock_crosshair_world_drags_look_and_taps_do_not_attack() {
++        let mut controls = controls();
++        controls.settings.bedrock_crosshair = true;
++        let point = [0.6, 0.3];
++        controls.update(1, point, true, false);
++        if let Some((Role::Look { since, .. }, _)) = controls.fingers.get_mut(&1) {
++            *since = std::time::Instant::now() - super::super::HOLD_DELAY;
++        } else {
++            panic!("world finger must steer the camera");
++        }
++        assert_eq!(controls.poll_state().triggers, [0.0; 2]);
++        assert!(!controls.holding);
++        assert_ne!(controls.update(1, [0.7, 0.35], false, false), [0.0; 2]);
++        controls.update(1, point, false, true);
++        assert!(controls.take_tap_with_aim().is_none());
++        controls.update(2, point, true, false);
++        controls.update(2, point, false, true);
++        assert!(controls.take_tap_with_aim().is_none());
++    }
++
++    #[test]
++    fn bedrock_joystick_keeps_analog_motion_and_its_own_sneak_button() {
++        let mut controls = controls();
++        controls.settings.bedrock_joystick = true;
++        let home = controls.placement(Control::Move);
++        controls.update(1, home.center, true, false);
++        controls.update(
++            1,
++            [
++                home.center[0] + home.size / controls.aspect() * 0.2,
++                home.center[1],
++            ],
++            false,
++            false,
++        );
++        let left = controls.poll_state().left;
++        assert!(left[0] > 0.0 && left[0] < 1.0);
++        assert_eq!(left[1], 0.0);
++        let sneak = controls.placement(Control::Sneak).center;
++        assert_ne!(sneak, home.center);
++        controls.update(2, sneak, true, false);
++        assert!(controls.poll_state().held(Button::RightStick));
++        assert!(!controls.pixel_sneak_latched);
++        controls.update(2, sneak, false, true);
++        assert!(!controls.poll_state().held(Button::RightStick));
++        assert!(controls.state().left[0] > 0.0);
++        controls.clear();
++        controls.settings.dynamic_joystick = true;
++        let point = controls.placement(Control::Move).center;
++        assert!(controls.dynamic_joystick());
++        controls.update(3, point, true, false);
++        assert_eq!(controls.poll_state().left, [0.0; 2]);
++        assert_ne!(controls.control_at(point), Some(Control::Move));
++    }
++
++    #[test]
++    fn bedrock_boat_paddles_combine_and_release_independently() {
++        for joystick in [false, true] {
++            let mut controls = controls();
++            controls.settings.bedrock_joystick = joystick;
++            controls.set_player_context(false, true, true, false);
++            controls.boat = true;
++            let [left, right] = controls.boat_paddles().map(center);
++            assert!(!controls.visible(Control::Jump));
++            assert!(!controls.visible(Control::Sprint));
++            controls.update(1, left, true, false);
++            assert_eq!(controls.poll_state().left, [1.0, 0.0]);
++            controls.update(2, right, true, false);
++            assert_eq!(controls.poll_state().left, [0.0, 1.0]);
++            controls.update(1, left, false, true);
++            assert_eq!(controls.poll_state().left, [-1.0, 0.0]);
++            controls.cancel(2);
++            assert_eq!(controls.poll_state().left, [0.0; 2]);
++            assert_eq!(controls.pixel_icon(Control::Sneak), Some(Icon::Stand));
++        }
++    }
++
++    #[test]
++    fn bedrock_mount_jump_and_context_action_follow_live_capabilities() {
++        let mut controls = controls();
++        controls.set_player_context(false, false, true, false);
++        assert!(!controls.visible(Control::Jump));
++        controls.mount_can_jump = true;
++        controls.mount_jump_charge = 0.75;
++        assert!(controls.visible(Control::Jump));
++        let jump = controls.placement(Control::Jump).center;
++        let down = controls.placement(Control::Sneak).center;
++        assert!(jump[1] < down[1]);
++        controls.update(1, jump, true, false);
++        assert!(controls.poll_state().held(Button::South));
++        controls.update(1, jump, false, true);
++        assert!(!controls.poll_state().held(Button::South));
++        assert!(!controls.visible(Control::Use));
++        controls.context_use = true;
++        assert!(controls.visible(Control::Use));
++        controls.settings.button_visibility[Control::Use as usize] = layout::HIDDEN;
++        assert!(!controls.visible(Control::Use));
++    }
++
++    #[test]
++    fn bedrock_toolbar_fits_and_can_restore_the_hidden_hud() {
++        for (width, height) in [(844, 390), (375, 812), (1194, 834), (240, 320)] {
++            for scale in [0.5, 1.0, 2.5] {
++                let mut controls = controls();
++                controls.viewport(width, height);
++                controls.settings.button_scale = scale;
++                // A saved layout still must not put Inventory or Offhand on
++                // the experimental top row.
++                for control in [Control::Inventory, Control::Offhand] {
++                    let mut saved = controls.settings.placement(control);
++                    saved.center = [0.5, 0.055];
++                    saved.size = 0.06;
++                    saved.width = 0.06;
++                    controls.settings.layouts[0][control as usize] = saved;
++                }
++                controls.hud_hidden = true;
++                assert!(!controls.visible(Control::Move));
++                assert!(!controls.visible(Control::Jump));
++                let row = [
++                    Control::Pause,
++                    Control::Chat,
++                    Control::Settings,
++                    Control::Debug,
++                    Control::Perspective,
++                ];
++                let mut previous_edge = 0.0;
++                for control in row {
++                    assert!(controls.visible(control));
++                    let p = controls.placement(control);
++                    let [x, y, w, h] = p.rect(controls.aspect());
++                    assert!(x >= previous_edge && x + w <= 1.0001 && y >= 0.0 && y + h <= 1.0);
++                    assert_eq!(controls.control_at(p.center), Some(control));
++                    previous_edge = x + w;
++                }
++                let point = controls.placement(Control::Settings).center;
++                controls.update(1, point, true, false);
++                assert!(controls.settings_requested);
++                controls.update(1, point, false, true);
++                assert_eq!(controls.poll_state().triggers, [0.0; 2]);
++            }
++        }
++    }
++    #[test]
++    fn bedrock_textures_decode_and_every_player_state_draws_its_buttons() {
++        let mut atlas = HudAtlas::boot();
++        for (name, png) in bedrock::SPRITES {
++            let (w, h, pixels) = crate::hud::decode_bytes(png).unwrap();
++            assert_eq!(pixels.len(), (w * h * 4) as usize);
++            assert!(
++                atlas
++                    .sprites
++                    .insert(
++                        (*name).into(),
++                        crate::hud::Rect {
++                            u0: 0.0,
++                            v0: 0.0,
++                            u1: 1.0,
++                            v1: 1.0,
++                            w,
++                            h
++                        }
++                    )
++                    .is_none()
++            );
++        }
++        for joystick in [false, true] {
++            let mut controls = controls();
++            controls.settings.bedrock_joystick = joystick;
++            for (flying, swimming, mounted) in [
++                (false, false, false),
++                (true, false, false),
++                (false, true, false),
++                (false, false, true),
++            ] {
++                controls.set_player_context(flying, swimming, mounted, false);
++                for control in Control::ALL {
++                    if control == Control::Move {
++                        continue;
++                    }
++                    for pressed in [false, true] {
++                        let mut batch = HudBatch::scratch([844, 390]);
++                        assert!(controls.draw_pixel_button(
++                            &mut batch,
++                            &atlas,
++                            control,
++                            [10.0, 10.0, 30.0, 30.0],
++                            pressed
++                        ));
++                        assert!(
++                            !batch.vertices.is_empty(),
++                            "missing texture for {control:?}"
++                        );
++                    }
++                }
++            }
++        }
++    }
++}
+diff --git a/crates/horizon-client/src/game/runtime/pixel_touch.rs b/crates/horizon-client/src/game/runtime/pixel_touch.rs
+new file mode 100644
+--- /dev/null
++++ b/crates/horizon-client/src/game/runtime/pixel_touch.rs
+@@ -0,0 +1,533 @@
++//! World taps keep their ray until the gameplay tick consumes them.
++use super::{Game, Screen, pick_view_vector, view_vector};
++use horizon_client::Result;
++use horizon_client_render::touch;
++use std::collections::VecDeque;
++
++pub(super) type Ray = ([f64; 3], [f64; 3]);
++
++struct Tap {
++    ray: Ray,
++    uses_item: bool,
++}
++
++#[derive(Default)]
++pub(super) struct PixelTouchInput {
++    taps: VecDeque<Tap>,
++    action_ray: Option<Ray>,
++    hold_ray: Option<Ray>,
++    use_down: bool,
++    attack_hold: bool,
++    attack_started: bool,
++    hotbar: std::collections::BTreeMap<u64, HotbarTouch>,
++}
++
++struct HotbarTouch {
++    slot: usize,
++    stack: Option<horizon_client::items::ItemStack>,
++    since: std::time::Instant,
++    dropped: bool,
++}
++
++impl PixelTouchInput {
++    pub(super) fn ray(&self) -> Option<Ray> {
++        self.action_ray.or(self.hold_ray)
++    }
++}
++
++impl Game<'_> {
++    /// Refresh before Started: Look captures this classification when the finger lands.
++    pub(super) fn prepare_pixel_touch(&mut self) {
++        if !self.touch.settings.experimental_pixel_touch {
++            return;
++        }
++        let (uses_item, projectile, scoped) = self.held().map_or((false, false, false), |stack| {
++            let id = &*stack.item;
++            (
++                touch::item_uses_on_tap(id)
++                    || touch::projectile_crosshair(id)
++                    || self.consumable(stack).is_some()
++                    || self.held_until_released(stack)
++                    || self.items().get(id).is_some_and(|info| info.bundle)
++                    || matches!(id, "minecraft:brush" | "minecraft:goat_horn"),
++                touch::projectile_crosshair(id),
++                id == "minecraft:spyglass",
++            )
++        });
++        let action = self.touch_context_action();
++        self.touch.context_use = action.is_some();
++        self.touch.context_label = action.map(|verb| horizon_client::lang::get(verb.caption()));
++        let boat = self
++            .riding
++            .is_some_and(|id| self.boats.iter().any(|boat| boat.id == id));
++        if (self.touch.boat, self.touch.hud_hidden) != (boat, self.ui.hide_gui) {
++            self.touch.clear();
++            self.clear_pixel_touch();
++        }
++        self.touch.boat = boat;
++        self.touch.mount_can_jump = self.jumpable_mount();
++        self.touch.mount_jump_charge = self.mount.jump_scale;
++        self.touch.hud_hidden = self.ui.hide_gui;
++        self.touch.hold_uses_item = uses_item;
++        self.touch.projectile_crosshair = projectile;
++        self.touch.force_crosshair = projectile || scoped;
++        self.touch.break_progress = self.mining.as_ref().map_or(0.0, |mining| mining.progress);
++    }
++
++    fn pixel_touch_ray(&self, point: [f32; 2]) -> Option<Ray> {
++        let (eye, forward) = self.view_aim()?;
++        if point == [0.5, 0.5] {
++            return Some((eye, forward));
++        }
++        let (_, yaw, pitch, fov) = self
++            .locator_camera
++            .unwrap_or_else(|| (eye, self.yaw, self.pitch, self.fov_degrees(1.0, eye)));
++        let aspect = self.renderer.as_ref().map_or(16.0 / 9.0, |renderer| {
++            f64::from(renderer.config.width.max(1)) / f64::from(renderer.config.height.max(1))
++        });
++        Some((
++            eye,
++            touch::screen_direction(
++                pick_view_vector(yaw, pitch),
++                view_vector(yaw, pitch - 90.0),
++                point,
++                aspect,
++                f64::from(fov),
++            ),
++        ))
++    }
++
++    pub(super) fn capture_pixel_touch_tap(&mut self) {
++        if !self.touch.settings.experimental_pixel_touch {
++            return;
++        }
++        if let Some((point, uses_item)) = self.touch.take_tap_with_aim()
++            && let Some(ray) = self.pixel_touch_ray(point)
++            && self.pixel_touch.taps.len() < 1024
++        {
++            self.pixel_touch.taps.push_back(Tap { ray, uses_item });
++        }
++    }
++
++    /// Polls update a hold's ray. They never dispatch a tap or replace its stored ray.
++    pub(super) fn poll_pixel_touch(
++        &mut self,
++        state: &mut horizon_client_render::gamepad::PadState,
++    ) {
++        if !self.touch.settings.experimental_pixel_touch {
++            self.clear_pixel_touch();
++            return;
++        }
++        self.capture_pixel_touch_tap();
++        self.pixel_touch.hold_ray = if self.touch.holding {
++            self.touch.aim.and_then(|point| self.pixel_touch_ray(point))
++        } else {
++            None
++        };
++        if self.touch.holding_use {
++            state.triggers[0] = 0.0;
++            self.touch.latch_use();
++        }
++        self.pixel_touch.attack_hold = self.touch.holding && !self.touch.holding_use;
++        if self.pixel_touch.attack_hold {
++            // The tick queues the initial mining press, so a cancellation
++            // before that tick cannot leave an attack click behind.
++            self.touch_attack_down = true;
++        } else {
++            self.pixel_touch.attack_started = false;
++        }
++    }
++
++    pub(super) fn reconcile_pixel_touch_use(&mut self) {
++        if !self.pixel_touch_ready() {
++            self.clear_pixel_touch();
++            return;
++        }
++        self.pixel_world_use(
++            self.touch.settings.experimental_pixel_touch && self.touch.holding_use,
++        );
++    }
++
++    pub(super) fn queue_pixel_touch_hold(&mut self) {
++        if self.pixel_touch_ready()
++            && self.pixel_touch.attack_hold
++            && !self.pixel_touch.attack_started
++        {
++            self.pixel_touch.attack_started = true;
++            self.mouse_mapping_click(winit::event::MouseButton::Left);
++        }
++    }
++
++    fn pixel_touch_ready(&self) -> bool {
++        self.touch.settings.experimental_pixel_touch
++            && self.screen == Screen::Playing
++            && self.title.is_none()
++            && self.sleeping.is_none()
++            && !self.gui_takes_touch()
++    }
++
++    fn pixel_world_use(&mut self, held: bool) {
++        let was_held = std::mem::replace(&mut self.pixel_touch.use_down, held);
++        if held {
++            self.toggles.0[3].set_down(true, false);
++            self.right = self.toggles.is_down(3);
++        } else if was_held
++            && !self.input_holds("key.use")
++            && !self.mouse_mapping_held_elsewhere(
++                winit::event::MouseButton::Right,
++                horizon_client_input::held::Source::Pad,
++            )
++        {
++            self.toggles.0[3].force_up();
++            self.right = self.toggles.is_down(3);
++        }
++    }
++
++    pub(super) fn clear_pixel_touch(&mut self) {
++        self.pixel_world_use(false);
++        if self.pixel_touch.attack_hold {
++            self.apply_touch_attack(false, false);
++        }
++        self.pixel_touch = Default::default();
++    }
++
++    /// Each tap temporarily owns the target cache, including fluid and entity queries.
++    pub(super) fn tick_pixel_taps(
++        &mut self,
++        mut action: impl FnMut(&mut Self, bool) -> Result<()>,
++    ) -> Result<()> {
++        if !self.pixel_touch_ready() {
++            self.clear_pixel_touch();
++            return Ok(());
++        }
++        for _ in 0..64 {
++            let Some(tap) = self.pixel_touch.taps.pop_front() else {
++                break;
++            };
++            if self.using.is_some() {
++                continue;
++            }
++            self.pixel_touch.action_ray = Some(tap.ray);
++            self.pick_tick_targets();
++            // Surface taps use/place/interact. An entity is attacked unless the
++            // item captured at landing is explicitly used by the gesture.
++            let use_item =
++                tap.uses_item || !self.entity_targeted() || self.touch_context_action().is_some();
++            let button = if use_item {
++                winit::event::MouseButton::Right
++            } else {
++                winit::event::MouseButton::Left
++            };
++            self.pvp_click(button);
++            let result = action(self, use_item);
++            self.release_tick_targets();
++            self.pixel_touch.action_ray = None;
++            result?;
++            if self.gui_takes_touch() {
++                self.clear_pixel_touch();
++                break;
++            }
++        }
++        Ok(())
++    }
++
++    pub(super) fn pixel_touch_crosshair(&self) -> bool {
++        !self.touch.settings.experimental_pixel_touch
++            || self.hardware_input_attached()
++            || self.touch.crosshair()
++    }
++}
++
++/// A menu gesture keeps its original stack until it commits, so cancellation or
++/// a server update cannot split an item that replaced it while the finger held.
++pub(super) struct InventoryTouch {
++    id: u64,
++    slot: usize,
++    stack: horizon_client::items::ItemStack,
++    origin: [f32; 2],
++    point: [f32; 2],
++    since: std::time::Instant,
++    dragged: bool,
++    container: Option<(i32, i32, i32)>,
++}
++
++const SPLIT_DELAY: std::time::Duration = std::time::Duration::from_millis(350);
++
++fn split_amount(count: u32, delta: f32) -> u32 {
++    (count.div_ceil(2) as f32 + delta * count as f32 / 100.0)
++        .round()
++        .clamp(1.0, count.max(1) as f32) as u32
++}
++
++impl Game<'_> {
++    pub(super) fn pixel_hotbar_touch(
++        &mut self,
++        touch: &winit::event::Touch,
++        point: [f32; 2],
++        size: [u32; 2],
++    ) -> bool {
++        use winit::event::TouchPhase;
++        if !self.touch.settings.experimental_pixel_touch || self.ui.hide_gui {
++            return false;
++        }
++        let id = touch.id as u64;
++        let gui = horizon_client_render::hud::HudBatch::new(size, self.settings.gui_scale_inputs());
++        let slot = touch::hotbar_slot(
++            gui.width,
++            gui.height,
++            [point[0] * gui.width, point[1] * gui.height],
++        );
++        if touch.phase == TouchPhase::Started
++            && let Some(slot) = slot
++        {
++            self.hotbar_presses.push(slot);
++            self.pixel_touch.hotbar.insert(
++                id,
++                HotbarTouch {
++                    slot,
++                    stack: self.inventory[slot].clone(),
++                    since: std::time::Instant::now(),
++                    dropped: false,
++                },
++            );
++            self.touch.ignore(id);
++            return true;
++        }
++        let Some(gesture) = self.pixel_touch.hotbar.get_mut(&id) else {
++            return false;
++        };
++        match touch.phase {
++            TouchPhase::Moved => {
++                if let Some(slot) = slot {
++                    if gesture.slot != slot {
++                        gesture.slot = slot;
++                        gesture.stack = self.inventory[slot].clone();
++                        gesture.since = std::time::Instant::now();
++                        gesture.dropped = false;
++                        self.hotbar_presses.push(slot);
++                    }
++                } else {
++                    // Leaving the bar cancels the destructive hold until a new slot is selected.
++                    gesture.dropped = true;
++                }
++            }
++            TouchPhase::Ended | TouchPhase::Cancelled => {
++                self.pixel_touch.hotbar.remove(&id);
++                self.touch.update(id, point, false, true);
++            }
++            _ => {}
++        }
++        true
++    }
++
++    pub(super) fn cancel_pixel_hotbar(&mut self, id: u64) {
++        self.pixel_touch.hotbar.remove(&id);
++    }
++
++    pub(super) fn tick_pixel_hotbar(&mut self) {
++        if self.ui.hide_gui {
++            self.pixel_touch.hotbar.clear();
++            return;
++        }
++        let mut drop = false;
++        for gesture in self.pixel_touch.hotbar.values_mut() {
++            if self.inventory[gesture.slot] != gesture.stack {
++                gesture.dropped = true;
++            }
++            if !gesture.dropped
++                && gesture.slot == self.selected
++                && gesture.since.elapsed().as_millis() >= 650
++            {
++                gesture.dropped = true;
++                drop = true;
++            }
++        }
++        if drop {
++            // The normal drop mapping handles local prediction and remote packets.
++            self.pad.drop_stack = true;
++            self.touch.tap_label("Q");
++        }
++    }
++
++    /// Recognizes long-hold splitting before the iOS menu-to-mouse adapter.
++    /// Other screen widgets keep using the existing adapter and mouse ownership.
++    pub(super) fn pixel_inventory_touch(
++        &mut self,
++        touch: &winit::event::Touch,
++        offset: (f64, f64),
++    ) -> bool {
++        use winit::event::TouchPhase;
++        if !self.touch.settings.experimental_pixel_touch
++            || !matches!(self.screen, Screen::Inventory | Screen::Creative)
++            || self.dialog_open()
++        {
++            self.pixel_inventory = None;
++            return false;
++        }
++        let Some(size) = self
++            .renderer
++            .as_ref()
++            .map(|r| [r.config.width, r.config.height])
++        else {
++            return false;
++        };
++        let batch =
++            horizon_client_render::hud::HudBatch::new(size, self.settings.gui_scale_inputs());
++        let point = [
++            (touch.location.x - offset.0) as f32 / size[0].max(1) as f32 * batch.width,
++            (touch.location.y - offset.1) as f32 / size[1].max(1) as f32 * batch.height,
++        ];
++        if self.menu_mouse_touch.is_some() {
++            return false;
++        }
++        if touch.phase == TouchPhase::Started {
++            if self.pixel_inventory.is_some() {
++                return true;
++            }
++            if self.carried.is_some() {
++                return false;
++            }
++            let Some(slot) = self.slot_at(&batch, point[0], point[1]) else {
++                return false;
++            };
++            let Some(stack) = self.slot_view(slot) else {
++                return false;
++            };
++            if stack.count <= 1 || slot == 200 || !self.pick_all_allowed(slot) {
++                return false;
++            }
++            self.pixel_inventory = Some(InventoryTouch {
++                id: touch.id as u64,
++                slot,
++                stack,
++                origin: point,
++                point,
++                since: std::time::Instant::now(),
++                dragged: false,
++                container: self.container,
++            });
++            self.cursor = (point[0], point[1]);
++            return true;
++        }
++        let Some(mut gesture) = self.pixel_inventory.take() else {
++            return false;
++        };
++        if gesture.id != touch.id as u64 {
++            self.pixel_inventory = Some(gesture);
++            return true;
++        }
++        if gesture.container != self.container {
++            return true;
++        }
++        gesture.point = point;
++        if touch.phase == TouchPhase::Cancelled {
++            return true;
++        }
++        let moved = (point[0] - gesture.origin[0]).hypot(point[1] - gesture.origin[1]) > 5.0;
++        if !gesture.dragged && gesture.since.elapsed() < SPLIT_DELAY && moved {
++            if self.slot_view(gesture.slot).as_ref() != Some(&gesture.stack) {
++                return true;
++            }
++            self.cursor = (gesture.origin[0], gesture.origin[1]);
++            self.inventory_press(false);
++            self.inventory_release();
++            gesture.dragged = true;
++        }
++        self.cursor = (point[0], point[1]);
++        if touch.phase != TouchPhase::Ended {
++            self.pixel_inventory = Some(gesture);
++            return true;
++        }
++        if gesture.dragged {
++            self.inventory_press(false);
++            self.inventory_release();
++        } else if gesture.since.elapsed() >= SPLIT_DELAY {
++            if self.carried.is_none()
++                && self.slot_view(gesture.slot).as_ref() == Some(&gesture.stack)
++            {
++                use horizon_client::menu::Input;
++                let amount = split_amount(gesture.stack.count, point[0] - gesture.origin[0]);
++                let half = gesture.stack.count.div_ceil(2);
++                let take_half = amount <= half;
++                let taken = if take_half { half } else { gesture.stack.count };
++                let mut ops = vec![(Some(gesture.slot), i32::from(take_half), Input::Pickup)];
++                ops.extend((amount..taken).map(|_| (Some(gesture.slot), 1, Input::Pickup)));
++                self.menu_ops(&ops);
++                if let Some(key) = self.container {
++                    self.container_changed(key);
++                }
++            }
++        } else {
++            // A quick tap reaches the same inventory click path as a mouse.
++            self.inventory_press(false);
++            self.inventory_release();
++        }
++        true
++    }
++
++    pub(super) fn draw_pixel_inventory_touch(
++        &mut self,
++        batch: &mut horizon_client_render::hud::HudBatch,
++    ) {
++        let Some(gesture) = self.pixel_inventory.as_ref() else {
++            return;
++        };
++        if !matches!(self.screen, Screen::Inventory | Screen::Creative)
++            || gesture.container != self.container
++        {
++            self.pixel_inventory = None;
++            return;
++        }
++        if gesture.dragged || gesture.since.elapsed() < SPLIT_DELAY {
++            return;
++        }
++        let amount = split_amount(gesture.stack.count, gesture.point[0] - gesture.origin[0]);
++        let width = 104.0_f32.min(batch.width - 8.0);
++        let x = (gesture.origin[0] - width / 2.0).clamp(4.0, (batch.width - width - 4.0).max(4.0));
++        let y = (gesture.origin[1] - 30.0).clamp(4.0, (batch.height - 24.0).max(4.0));
++        let atlas = &self.gui.atlas;
++        use horizon_client_render::hud::rgba;
++        batch.fill(atlas, x, y, width, 22.0, rgba(0, 0, 0, 210));
++        batch.fill(
++            atlas,
++            x + 2.0,
++            y + 17.0,
++            (width - 4.0) * amount as f32 / gesture.stack.count as f32,
++            3.0,
++            rgba(100, 220, 90, 255),
++        );
++        let label = format!("{} / {}", amount, gesture.stack.count);
++        let label_width = horizon_client_render::hud::HudBatch::text_width(atlas, &label);
++        batch.text(
++            atlas,
++            &label,
++            x + (width - label_width) / 2.0,
++            y + 4.0,
++            rgba(255, 255, 255, 255),
++            true,
++        );
++    }
++}
++
++#[cfg(test)]
++mod inventory_touch_tests {
++    use super::split_amount;
++
++    #[test]
++    fn split_slider_starts_at_half_and_clamps_to_the_original_stack() {
++        for count in [2, 3, 16, 63, 64, 99] {
++            assert_eq!(split_amount(count, 0.0), count.div_ceil(2));
++            assert_eq!(split_amount(count, -1000.0), 1);
++            assert_eq!(split_amount(count, 1000.0), count);
++            let amounts: Vec<_> = (-100..=100)
++                .map(|delta| split_amount(count, delta as f32))
++                .collect();
++            assert!(amounts.windows(2).all(|pair| pair[0] <= pair[1]));
++            assert!(
++                amounts
++                    .iter()
++                    .all(|amount| *amount >= 1 && *amount <= count)
++            );
++        }
++    }
++}
+diff --git a/crates/horizon-client/src/game/network/remote/pixel_touch_tests.rs b/crates/horizon-client/src/game/network/remote/pixel_touch_tests.rs
+new file mode 100644
+--- /dev/null
++++ b/crates/horizon-client/src/game/network/remote/pixel_touch_tests.rs
+@@ -0,0 +1,223 @@
++//! Exercise world gestures through a real Game and its existing interaction fixture.
++use super::*;
++use horizon_client::gamepad::PadState;
++use horizon_client_render::touch::{Mode, TouchControls};
++
++struct NoEventLoop;
++impl crate::game::event_loop::EventLoopCtl for NoEventLoop {
++    fn exit(&self) {
++        panic!("touch input must keep the game running");
++    }
++    fn set_control_flow(&self, _: winit::event_loop::ControlFlow) {}
++}
++
++fn pixel_game(game: &mut Game<'_>) {
++    game.touch = TouchControls::default();
++    game.touch.settings.experimental_pixel_touch = true;
++    game.touch.settings.mode = Mode::Crosshair;
++    game.touch.settings.split_controls = true;
++    game.focused = true;
++    game.yaw = 180.0;
++    game.pitch = 0.0;
++    game.locator_camera = None;
++    game.settings.fov = 70.0;
++    game.forced_hit = None;
++}
++
++fn stone_targets(game: &mut Game<'_>) {
++    let stone = game
++        .pack
++        .assets
++        .registry
++        .default_state("minecraft:stone")
++        .unwrap();
++    game.world.set(0, 65, 0, stone).unwrap();
++    game.world.set(1, 65, 0, stone).unwrap();
++}
++
++fn tap(game: &mut Game<'_>, id: u64, point: [f32; 2]) {
++    game.prepare_pixel_touch();
++    game.touch.update(id, point, true, false);
++    game.touch.update(id, point, false, true);
++    game.capture_pixel_touch_tap();
++}
++
++/// The production frame order, including pad releases after touch polling.
++fn frame(game: &mut Game<'_>) {
++    game.prepare_pixel_touch();
++    let mut state = game.touch.poll_state();
++    game.poll_pixel_touch(&mut state);
++    let attack = state.triggers[1] > 0.1 || game.touch.extra_attack_held();
++    state.triggers[1] = 0.0;
++    game.pad.inject_state(state);
++    game.apply_touch_attack(attack, false);
++    game.poll_pads(&NoEventLoop);
++    game.reconcile_pixel_touch_use();
++}
++
++#[test]
++#[ignore = "daily"]
++fn queued_pixel_taps_keep_distinct_offcenter_targets_until_tick() {
++    with_pressing_game(|game, _, _| {
++        pixel_game(game);
++        stone_targets(game);
++        game.inventory[game.selected] = Some(ItemStack::new("minecraft:stone", 8));
++        tap(game, 1, [0.65, 0.5]);
++        tap(game, 2, [0.5, 0.5]);
++        for _ in 0..4 {
++            frame(game);
++        }
++        assert!(game.touch.aim.is_none());
++        let mut targets = Vec::new();
++        game.tick_pixel_taps(|game, use_item| {
++            assert!(use_item);
++            targets.push(game.pick().unwrap().pos);
++            Ok(())
++        })
++        .unwrap();
++        assert_eq!(targets, [[1, 65, 0], [0, 65, 0]]);
++        game.tick_pixel_taps(|_, _| panic!("tap must be consumed once"))
++            .unwrap();
++        assert_eq!(game.pick().unwrap().pos, [0, 65, 0]);
++    });
++}
++
++#[test]
++#[ignore = "daily"]
++fn pixel_surface_tap_reaches_remote_use_once_at_tick() {
++    with_pressing_game(|game, packets, _| {
++        pixel_game(game);
++        stone_targets(game);
++        game.inventory[game.selected] = Some(ItemStack::new("minecraft:stone", 8));
++        tap(game, 1, [0.65, 0.5]);
++        for _ in 0..4 {
++            frame(game);
++        }
++        assert!(sent(packets).is_empty());
++        game.remote_handle_input();
++        let first = sent(packets);
++        assert_eq!(
++            first
++                .iter()
++                .filter(|p| p.as_str() == "minecraft:use_item_on")
++                .count(),
++            1
++        );
++        for _ in 0..4 {
++            frame(game);
++            game.remote_handle_input();
++        }
++        assert!(sent(packets).is_empty());
++    });
++}
++
++#[test]
++#[ignore = "daily"]
++fn pixel_world_use_survives_pad_release_and_releases_with_toggle_use() {
++    with_pressing_game(|game, packets, _| {
++        pixel_game(game);
++        game.settings.toggle_use = true;
++        game.inventory[game.selected] = Some(ItemStack::new("minecraft:bow", 1));
++        game.inventory[9] = Some(ItemStack::new("minecraft:arrow", 16));
++        // Give the pad a use press whose release is delivered during the next frame.
++        let mut pad = PadState::default();
++        pad.triggers[0] = 1.0;
++        game.pad.inject_state(pad);
++        game.poll_pads(&NoEventLoop);
++        game.remote_handle_input();
++        sent(packets);
++        game.prepare_pixel_touch();
++        assert!(game.touch.hold_uses_item);
++        game.touch.update(1, [0.65, 0.5], true, false);
++        std::thread::sleep(std::time::Duration::from_millis(360));
++        game.ticks += 1;
++        frame(game);
++        assert!(game.touch.holding_use);
++        assert!(game.right, "a pad release must not end the world hold");
++        game.remote_handle_input();
++        for _ in 0..3 {
++            frame(game);
++            game.remote_handle_input();
++        }
++        assert!(!sent(packets).iter().any(|p| p == "minecraft:use_item"));
++        game.touch.update(1, [0.65, 0.5], false, true);
++        frame(game);
++        assert!(!game.right, "touch release must clear the use toggle");
++        game.remote_handle_input();
++        assert!(game.using.is_none());
++        assert_eq!(sent(packets), ["minecraft:player_action"]);
++    });
++}
++
++#[test]
++#[ignore = "daily"]
++fn cancelling_pixel_charge_releases_owned_use() {
++    with_pressing_game(|game, packets, _| {
++        pixel_game(game);
++        game.inventory[game.selected] = Some(ItemStack::new("minecraft:bow", 1));
++        game.inventory[9] = Some(ItemStack::new("minecraft:arrow", 16));
++        game.prepare_pixel_touch();
++        game.touch.update(1, [0.65, 0.5], true, false);
++        std::thread::sleep(std::time::Duration::from_millis(360));
++        frame(game);
++        game.remote_handle_input();
++        assert!(game.using.is_some());
++        sent(packets);
++        game.clear_pixel_touch();
++        game.touch.cancel(1);
++        frame(game);
++        game.remote_handle_input();
++        assert!(game.using.is_none());
++        assert!(!game.right);
++        assert_eq!(sent(packets), ["minecraft:player_action"]);
++    });
++}
++
++#[test]
++#[ignore = "daily"]
++fn pixel_drag_cancel_and_menu_discard_actions() {
++    with_pressing_game(|game, packets, _| {
++        pixel_game(game);
++        stone_targets(game);
++        game.touch.update(1, [0.65, 0.5], true, false);
++        game.touch.update(1, [0.75, 0.5], false, false);
++        game.touch.update(1, [0.75, 0.5], false, true);
++        game.capture_pixel_touch_tap();
++        game.touch.update(2, [0.65, 0.5], true, false);
++        game.touch.cancel(2);
++        game.capture_pixel_touch_tap();
++        frame(game);
++        game.remote_handle_input();
++        assert!(sent(packets).is_empty());
++        tap(game, 3, [0.65, 0.5]);
++        game.screen = Screen::Inventory;
++        game.remote_handle_input();
++        game.screen = Screen::Playing;
++        frame(game);
++        game.remote_handle_input();
++        assert!(sent(packets).is_empty());
++    });
++}
++
++#[test]
++#[ignore = "daily"]
++fn pixel_item_classification_and_crosshair_follow_held_item() {
++    with_pressing_game(|game, _, _| {
++        pixel_game(game);
++        game.inventory[game.selected] = Some(ItemStack::new("minecraft:stone", 8));
++        game.prepare_pixel_touch();
++        assert!(!game.touch.hold_uses_item);
++        assert!(!game.pixel_touch_crosshair());
++        game.inventory[game.selected] = Some(ItemStack::new("minecraft:apple", 1));
++        game.prepare_pixel_touch();
++        assert!(game.touch.hold_uses_item);
++        assert!(!game.pixel_touch_crosshair());
++        game.inventory[game.selected] = Some(ItemStack::new("minecraft:bow", 1));
++        game.prepare_pixel_touch();
++        assert!(game.touch.hold_uses_item);
++        assert!(game.touch.projectile_crosshair);
++        assert!(game.pixel_touch_crosshair());
++        game.touch.settings.experimental_pixel_touch = false;
++        assert!(game.pixel_touch_crosshair());
++    });
++}

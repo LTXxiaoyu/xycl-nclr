@@ -1,0 +1,47 @@
+diff --git a/crates/horizon-client/src/game/interface/pointer_capture.rs b/crates/horizon-client/src/game/interface/pointer_capture.rs
+--- a/crates/horizon-client/src/game/interface/pointer_capture.rs
++++ b/crates/horizon-client/src/game/interface/pointer_capture.rs
+@@ -79,6 +79,14 @@
+     /// Its saved `keyboard` placement comes from the launcher's touch editor.
+     pub(crate) fn keyboard_button_rect(&self, width: f32, height: f32) -> Option<[f32; 4]> {
+         use horizon_client_render::touch::Control;
++        // The title's keyboard button must remain reachable regardless of a
++        // saved world layout. Legacy keymaps can place it over the menu itself.
++        if self.title.is_some() {
++            let placement = horizon_client_render::touch::Settings::default()
++                .placement(Control::Keyboard);
++            let [x, y, w, h] = placement.rect(width / height.max(1.0));
++            return Some([x * width, y * height, w * width, h * height]);
++        }
+         if self.touchpad_menu_context().is_some()
+             || self.touch.has_touchpad() && self.ui.hide_gui && !self.gui_takes_touch()
+             || self.default_touch_ui_hidden()
+diff --git a/crates/horizon-client/src/game/runtime/loading_screen.rs b/crates/horizon-client/src/game/runtime/loading_screen.rs
+--- a/crates/horizon-client/src/game/runtime/loading_screen.rs
++++ b/crates/horizon-client/src/game/runtime/loading_screen.rs
+@@ -722,9 +722,7 @@
+                         }
+                     }
+                 }
+-                if !game.host.default_touch_ui_hidden()
+-                    && game.host.touchpad_menu_context() != Some(horizon_client_render::touch::touchpad::Context::Chat)
+-                {
++                if !game.host.default_touch_ui_hidden() {
+                     if let Some([kx, ky, kw, kh]) =
+                         game.host.keyboard_button_rect(gui.width, gui.height)
+                     {
+@@ -734,6 +732,14 @@
+                             return;
+                         }
+                     }
++                }
++                // World keymap overlays are drawn only on an open game screen.
++                // Their saved hitboxes must not intercept the title menu.
++                if game.host.title.is_none()
++                    && game.host.screen != Screen::Playing
++                    && !game.host.default_touch_ui_hidden()
++                    && game.host.touchpad_menu_context() != Some(horizon_client_render::touch::touchpad::Context::Chat)
++                {
+                     let menu_inventory =
+                         matches!(game.host.screen, Screen::Inventory | Screen::Creative);
+                     let [left, top, width, height] = game.host.touch.settings.menu_escape_rect(

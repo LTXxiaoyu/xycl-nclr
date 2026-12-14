@@ -1,0 +1,434 @@
+diff --git a/crates/horizon-client-render/src/touch.rs b/crates/horizon-client-render/src/touch.rs
+index f144561..d370ebd 100644
+--- a/crates/horizon-client-render/src/touch.rs
++++ b/crates/horizon-client-render/src/touch.rs
+@@ -166,11 +166,15 @@ impl TouchControls {
+         self.force_crosshair || self.settings.crosshair()
+     }
+ 
+-    /// The persistent system-keyboard button, in the frame's GUI pixels. It
+-    /// uses the launcher's editable `keyboard` placement and appears on every
+-    /// screen, not only while playing.
+-    pub fn keyboard_rect(&self, width: f32, height: f32) -> [f32; 4] {
+-        let [x, y, w, h] = self.placement(Control::Keyboard).rect(self.aspect());
++    /// The system-keyboard button in GUI pixels. A safe origin in viewport
++    /// fractions anchors the stock world button.
++    pub fn keyboard_rect(&self, width: f32, height: f32, safe_origin: Option<[f32; 2]>) -> [f32; 4] {
++        let placement = if self.has_touchpad() {
++            self.touchpad_keyboard_placement(safe_origin)
++        } else {
++            self.placement(Control::Keyboard)
++        };
++        let [x, y, w, h] = placement.rect(self.aspect());
+         [x * width, y * height, w * width, h * height]
+     }
+ 
+diff --git a/crates/horizon-client-render/src/touch/draw.rs b/crates/horizon-client-render/src/touch/draw.rs
+index b4ceeeb..6651721 100644
+--- a/crates/horizon-client-render/src/touch/draw.rs
++++ b/crates/horizon-client-render/src/touch/draw.rs
+@@ -108,9 +108,7 @@ impl TouchControls {
+ 
+     /// The persistent keyboard button, using the same atlas, shape, opacity
+     /// and label treatment as every other touch control.
+-    pub fn draw_keyboard_overlay(&self, b: &mut HudBatch, a: &HudAtlas) {
+-        let p = self.placement(Control::Keyboard);
+-        let bounds = control_bounds(b, p.center, p.effective_width(), p.size);
++    pub fn draw_keyboard_overlay(&self, b: &mut HudBatch, a: &HudAtlas, bounds: [f32; 4]) {
+         if self.settings.experimental_pixel_touch {
+             self.draw_pixel_button(b, a, Control::Keyboard, bounds, false);
+             return;
+@@ -121,7 +119,7 @@ impl TouchControls {
+             bounds,
+             "键盘",
+             false,
+-            rgba(255, 255, 255, alpha(p.opacity)),
++            rgba(255, 255, 255, alpha(self.placement(Control::Keyboard).opacity)),
+             self.settings.button_style,
+         );
+     }
+diff --git a/crates/horizon-client-render/src/touch/touchpad.rs b/crates/horizon-client-render/src/touch/touchpad.rs
+index c537095..9a79914 100644
+--- a/crates/horizon-client-render/src/touch/touchpad.rs
++++ b/crates/horizon-client-render/src/touch/touchpad.rs
+@@ -27,6 +27,7 @@ pub enum Context {
+     World,
+     Inventory,
+     Pause,
++    Chat,
+ }
+ 
+ #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+@@ -278,7 +279,10 @@ impl Layout {
+                     label: record.label.unwrap_or_else(|| key.to_owned()),
+                     background: record
+                         .background
+-                        .filter(|file| file.strip_suffix(".png").is_some_and(uuid)),
++                        .filter(|file| {
++                            file.strip_suffix(".png").is_some_and(uuid)
++                                || context == Context::Chat && chat_button_art(file).is_some()
++                        }),
+                     trigger: record.trigger.unwrap_or_default(),
+                     swipe: record.swipe,
+                     show_in_keyboard_mouse_mode: record.show_in_keyboard_mouse_mode,
+@@ -301,7 +305,7 @@ fn uuid(value: &str) -> bool {
+ }
+ 
+ fn menu_escape(context: Context, id: &str) -> bool {
+-    context != Context::World && id == "escape"
++    matches!(context, Context::Inventory | Context::Pause) && id == "escape"
+ }
+ 
+ fn launcher_input(label: &str) -> Option<Input> {
+@@ -333,6 +337,7 @@ struct Rows {
+     world: Vec<serde_json::Value>,
+     inventory: Vec<serde_json::Value>,
+     pause: Vec<serde_json::Value>,
++    chat: Option<Vec<serde_json::Value>>,
+ }
+ 
+ #[derive(Default, Deserialize)]
+@@ -341,6 +346,7 @@ struct SceneOpacities {
+     world: Option<f32>,
+     inventory: Option<f32>,
+     pause: Option<f32>,
++    chat: Option<f32>,
+ }
+ 
+ impl SceneOpacities {
+@@ -349,6 +355,7 @@ impl SceneOpacities {
+             Context::World => self.world.unwrap_or(legacy),
+             Context::Inventory => self.inventory.unwrap_or(legacy),
+             Context::Pause => self.pause.unwrap_or(legacy),
++            Context::Chat => self.chat.unwrap_or(1.0),
+         }
+     }
+ }
+@@ -370,13 +377,69 @@ struct File {
+     layouts: Rows,
+ }
+ 
+-#[derive(Default)]
+ pub(super) struct Profile {
+     movement: Movement,
+     interaction: Interaction,
+     sensitivity: f32,
+-    opacities: [f32; 3],
+-    layouts: [Layout; 3],
++    opacities: [f32; 4],
++    layouts: [Layout; 4],
++}
++
++impl Default for Profile {
++    fn default() -> Self {
++        Self {
++            movement: Movement::default(),
++            interaction: Interaction::default(),
++            sensitivity: default_touch_sensitivity(),
++            opacities: [1.0; 4],
++            layouts: [
++                Layout::default(),
++                Layout::default(),
++                Layout::default(),
++                default_chat_layout(),
++            ],
++        }
++    }
++}
++
++fn default_chat_layout() -> Layout {
++    // Match the launcher's editable chat defaults. Keep both controls above
++    // the text field and away from the right display edge.
++    Layout {
++        custom: [
++            (0.74, Input::Keyboard, "native_so/keyboard.png"),
++            (0.87, Input::Key(KeyCode::Escape), "native_so/esc.png"),
++        ]
++        .into_iter()
++        .map(|(x, input, art)| Button {
++            geometry: Geometry {
++                x,
++                y: 0.15,
++                width: 0.075,
++                height: 0.075,
++                opacity: 1.0,
++            },
++            binding: Binding::Single(input),
++            label: String::new(),
++            background: Some(art.to_owned()),
++            trigger: Trigger::Tap,
++            swipe: false,
++            show_in_keyboard_mouse_mode: false,
++        })
++        .collect(),
++        ..Layout::default()
++    }
++}
++
++fn chat_button_art(background: &str) -> Option<[&'static str; 2]> {
++    match background {
++        "native_so/esc.png" => Some([MENU_ESCAPE, MENU_ESCAPE_PRESSED]),
++        "native_so/keyboard.png" => Some([
++            "bedrock/native_so/keyboard",
++            "bedrock/native_so/keyboard_pressed",
++        ]),
++        _ => None,
++    }
+ }
+ 
+ impl Profile {
+@@ -398,11 +461,10 @@ impl Profile {
+ 
+     fn parse(bytes: &[u8]) -> Option<Self> {
+         let file: File = serde_json::from_slice(bytes).ok()?;
+-        // Older v1 files had one page-wide value; keep it for every scene.
+-        let legacy = combined_opacity(file.opacity, 1.0);
+-        let opacities = [Context::World, Context::Inventory, Context::Pause].map(|context| {
+-            combined_opacity(file.opacities.as_ref().map_or(legacy, |values| values.get(context, legacy)), 1.0)
+-        });
++        // Apply the original page-wide value to the scenes it covered.
++        let values = file.opacities.unwrap_or_default();
++        let opacities = [Context::World, Context::Inventory, Context::Pause, Context::Chat]
++            .map(|context| combined_opacity(values.get(context, file.opacity), 1.0));
+         (file.version == 1).then(|| Self {
+             movement: file.movement,
+             interaction: file.interaction,
+@@ -412,6 +474,9 @@ impl Profile {
+                 Layout::parse(Context::World, file.layouts.world),
+                 Layout::parse(Context::Inventory, file.layouts.inventory),
+                 Layout::parse(Context::Pause, file.layouts.pause),
++                file.layouts.chat.map_or_else(default_chat_layout, |rows| {
++                    Layout::parse(Context::Chat, rows)
++                }),
+             ],
+         })
+     }
+@@ -440,7 +505,11 @@ fn world_geometry(control: Control, aspect: f32) -> Geometry {
+         Control::Inventory => (0.73, 0.95, 0.075),
+         Control::Offhand => (0.80, 0.96, 0.075),
+         Control::Shield => (0.92, 0.36, 0.12),
+-        Control::Keyboard => (0.66, 0.12, 0.075),
++        Control::Keyboard => {
++            let size = 0.075;
++            let center = (0.018 + size / 2.0) * aspect.min(1.0);
++            (center / aspect, center, size)
++        }
+         Control::Pause
+         | Control::Chat
+         | Control::Settings
+@@ -804,6 +873,30 @@ impl TouchControls {
+         self.touchpad_contacts.reset(context)
+     }
+ 
++    /// Retain the ownership of world fingers until UIKit delivers their ends.
++    pub fn clear_world_touch_for_chat(&mut self) {
++        self.touchpad_contacts
++            .fingers
++            .extend(self.fingers.keys().map(|&id| (id, None)));
++        self.clear();
++    }
++
++    pub(super) fn touchpad_keyboard_placement(&self, safe_origin: Option<[f32; 2]>) -> Placement {
++        let aspect = self.aspect();
++        let mut placement = self.touchpad_pixel_placement(Control::Keyboard);
++        let layout = self.touchpad.as_ref().expect("touchpad controller").layout(Context::World);
++        if layout.builtins.contains_key(&(Control::Keyboard as usize)) {
++            return placement;
++        }
++        if let Some([left, top]) = safe_origin {
++            placement.center[0] = (placement.center[0] + left).min(1.0 - placement.width / aspect / 2.0);
++            placement.center[1] = (placement.center[1] + top).min(1.0 - placement.size / 2.0);
++        } else {
++            placement.center = [0.66, 0.12];
++        }
++        placement
++    }
++
+     pub fn touchpad_input_held(&self, input: Input) -> bool {
+         self.touchpad_contacts.held(input)
+     }
+@@ -904,12 +997,19 @@ impl TouchControls {
+             } else {
+                 rgba(255, 255, 255, (opacity * 255.0).round() as u8)
+             };
+-            let official_escape = context != Context::World
++            let builtin_art = if context == Context::Chat {
++                button.background.as_deref().and_then(chat_button_art)
++            } else if context != Context::World
+                 && button.binding == Binding::Single(Input::Key(KeyCode::Escape))
+                 && button.background.is_none()
+-                && button.label.is_empty();
+-            if official_escape {
+-                let art = if pressed(index) { MENU_ESCAPE_PRESSED } else { MENU_ESCAPE };
++                && button.label.is_empty()
++            {
++                Some([MENU_ESCAPE, MENU_ESCAPE_PRESSED])
++            } else {
++                None
++            };
++            if let Some(art) = builtin_art {
++                let art = art[usize::from(pressed(index))];
+                 if let Some(&sprite) = atlas.sprites.get(art) {
+                     let [x, y, w, h] = bounds;
+                     batch.rect_uv(x, y, w, h, sprite, rgba(255, 255, 255,
+@@ -1156,6 +1256,78 @@ mod tests {
+         assert!(!controls.touchpad_contact(4, TouchPhase::Started, [0.057, 0.066], now).consumed);
+     }
+ 
++    #[test]
++    fn chat_defaults_upgrade_legacy_profiles_and_preserve_explicit_empty_layouts() {
++        let legacy = Profile::parse(br#"{"version":1,"opacity":0.4}"#).unwrap();
++        let saved = Profile::parse(br#"{
++            "version":1, "opacity":0.4, "opacities":{"chat":0.65}, "layouts":{"chat":[]}
++        }"#).unwrap();
++        for context in [Context::World, Context::Inventory, Context::Pause] {
++            assert_eq!(legacy.opacity(context), 0.4);
++            assert_eq!(saved.opacity(context), 0.4);
++        }
++        assert_eq!(legacy.opacity(Context::Chat), 1.0);
++        assert_eq!(saved.opacity(Context::Chat), 0.65);
++        assert!(saved.layout(Context::Chat).custom.is_empty());
++
++        let mut controls = TouchControls::load_ios_controller(None, Some("touchpad"));
++        controls.touchpad = Some(legacy);
++        controls.viewport(844, 390);
++        controls.reset_touchpad(Some(Context::Chat));
++        let now = Instant::now();
++        for (id, x, input) in [(1, 0.74, Input::Keyboard), (2, 0.87, Input::Key(KeyCode::Escape))] {
++            let start = controls.touchpad_contact(id, TouchPhase::Started, [x, 0.15], now);
++            assert!(start.consumed && start.edges.is_empty());
++            let end = controls.touchpad_contact(id, TouchPhase::Ended, [x, 0.15], now);
++            assert_eq!(end.edges, [Edge::Click(input)]);
++        }
++        controls.set_touchpad_hardware_mode(true);
++        assert!(!controls.touchpad_contact(3, TouchPhase::Started, [0.74, 0.15], now).consumed);
++    }
++
++    #[test]
++    fn chat_transition_releases_old_controls_and_consumes_their_lifts() {
++        let mut controls = with_buttons("hold", false, "world");
++        controls.reset_touchpad(Some(Context::World));
++        let now = Instant::now();
++        let input = Input::Mouse(MouseButton::Right);
++        assert_eq!(
++            controls.touchpad_contact(1, TouchPhase::Started, [0.5, 0.5], now).edges,
++            [Edge::Press(input)]
++        );
++        controls.ignore(2); // A finger already owned by the world HUD.
++        assert_eq!(controls.reset_touchpad(Some(Context::Chat)), [Edge::Release(input)]);
++        controls.clear_world_touch_for_chat();
++        assert!(!controls.touchpad_input_held(input));
++        for id in [1, 2] {
++            let end = controls.touchpad_contact(id, TouchPhase::Ended, [0.74, 0.15], now);
++            assert!(end.consumed && end.edges.is_empty());
++        }
++    }
++
++    #[test]
++    fn world_keyboard_uses_safe_origin_and_keeps_saved_placement() {
++        let mut controls = TouchControls::load_ios_controller(None, Some("touchpad"));
++        for (width, height, safe) in [(844, 390, [47.0, 0.0]), (390, 844, [0.0, 47.0])] {
++            controls.viewport(width, height);
++            let (w, h) = (width as f32, height as f32);
++            let [x, y, size, _] = controls.keyboard_rect(w, h, Some([safe[0] / w, safe[1] / h]));
++            assert!((x - safe[0] - 390.0 * 0.018).abs() < 0.001);
++            assert!((y - safe[1] - 390.0 * 0.018).abs() < 0.001);
++            assert!((size - 390.0 * 0.075).abs() < 0.001);
++        }
++
++        controls.touchpad = Profile::parse(br#"{
++            "version":1, "layouts":{"world":[
++                {"id":"keyboard","x":0.66,"y":0.12,"width":0.075,"height":0.075}
++            ]}
++        }"#);
++        assert_eq!(
++            controls.keyboard_rect(390.0, 844.0, Some([0.08, 0.12])),
++            controls.keyboard_rect(390.0, 844.0, None)
++        );
++    }
++
+     fn with_buttons(trigger: &str, swipe: bool, scene: &str) -> TouchControls {
+         let file = format!(
+             r#"{{
+diff --git a/crates/horizon-client/src/game.rs b/crates/horizon-client/src/game.rs
+index ab2d72c..dbfccce 100644
+--- a/crates/horizon-client/src/game.rs
++++ b/crates/horizon-client/src/game.rs
+@@ -4854,9 +4854,9 @@ impl Game<'_> {
+         self.frame_graph
+             .draw(self.settings.horizon.overlay, &mut batch, &self.gui.atlas);
+         self.draw_pad_over_hud(&mut batch);
+-        self.touch.viewport(batch.width as u32, batch.height as u32);
+-        if self.keyboard_button_rect(batch.width, batch.height).is_some() {
+-            self.touch.draw_keyboard_overlay(&mut batch, &self.gui.atlas);
++        self.touch.viewport(size[0], size[1]);
++        if let Some(bounds) = self.keyboard_button_rect(batch.width, batch.height) {
++            self.touch.draw_keyboard_overlay(&mut batch, &self.gui.atlas, bounds);
+         }
+         batch
+     }
+diff --git a/crates/horizon-client/src/game/interface/pointer_capture.rs b/crates/horizon-client/src/game/interface/pointer_capture.rs
+index cb3d2b4..c8c6cde 100644
+--- a/crates/horizon-client/src/game/interface/pointer_capture.rs
++++ b/crates/horizon-client/src/game/interface/pointer_capture.rs
+@@ -88,7 +88,25 @@ impl Game<'_> {
+         {
+             return None;
+         }
+-        Some(self.touch.keyboard_rect(width, height))
++        let safe_origin = (self.touch.has_touchpad() && !self.gui_takes_touch())
++            .then(|| self.world_keyboard_safe_origin());
++        Some(self.touch.keyboard_rect(width, height, safe_origin))
++    }
++
++    fn world_keyboard_safe_origin(&self) -> [f32; 2] {
++        #[cfg(target_os = "ios")]
++        if let Some(window) = &self.window
++            && let (Ok(inner), Ok(outer)) = (window.inner_position(), window.outer_position())
++        {
++            // The iOS winit port reports the safe origin and the full drawable
++            // origin in physical pixels in the same screen coordinate space.
++            let size = window.inner_size();
++            return [
++                (inner.x - outer.x).max(0) as f32 / size.width.max(1) as f32,
++                (inner.y - outer.y).max(0) as f32 / size.height.max(1) as f32,
++            ];
++        }
++        [0.0; 2]
+     }
+ 
+     /// The options `MouseHandler.turnPlayer` reads.
+@@ -797,6 +815,7 @@ impl Game<'_> {
+         match self.screen {
+             Screen::Inventory | Screen::Creative => Some(TouchpadContext::Inventory),
+             Screen::Paused => Some(TouchpadContext::Pause),
++            Screen::Chat => Some(TouchpadContext::Chat),
+             _ => None,
+         }
+     }
+@@ -822,6 +841,10 @@ impl Game<'_> {
+         }
+         let previous = self.touch.touchpad_context();
+         let released = self.touch.reset_touchpad(next);
++        if next == Some(TouchpadContext::Chat) && previous != next {
++            self.touch.clear_world_touch_for_chat();
++            self.clear_pixel_touch();
++        }
+         if let Some(previous) = previous {
+             self.apply_touchpad_edges(event_loop, previous, released, true);
+         }
+diff --git a/crates/horizon-client/src/game/runtime/loading_screen.rs b/crates/horizon-client/src/game/runtime/loading_screen.rs
+index 03cb3cf..2507236 100644
+--- a/crates/horizon-client/src/game/runtime/loading_screen.rs
++++ b/crates/horizon-client/src/game/runtime/loading_screen.rs
+@@ -722,7 +722,9 @@ impl ApplicationHandler for App {
+                         }
+                     }
+                 }
+-                if !game.host.default_touch_ui_hidden() {
++                if !game.host.default_touch_ui_hidden()
++                    && game.host.touchpad_menu_context() != Some(horizon_client_render::touch::touchpad::Context::Chat)
++                {
+                     if let Some([kx, ky, kw, kh]) =
+                         game.host.keyboard_button_rect(gui.width, gui.height)
+                     {

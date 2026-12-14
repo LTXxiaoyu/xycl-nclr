@@ -1,0 +1,247 @@
+diff --git a/crates/horizon-client-render/src/touch/touchpad.rs b/crates/horizon-client-render/src/touch/touchpad.rs
+index a4f19a5..7eddb49 100644
+--- a/crates/horizon-client-render/src/touch/touchpad.rs
++++ b/crates/horizon-client-render/src/touch/touchpad.rs
+@@ -219,16 +219,11 @@ impl Layout {
+             if !record.geometry.valid() {
+                 continue;
+             }
+-            let builtin = match context {
+-                Context::World => Control::from_launcher_id(&record.id)
+-                    .filter(|control| *control != Control::Move || record.id == "move")
+-                    .map(|control| control as usize),
+-                _ => match record.id.as_str() {
+-                    "escape" => Some(0),
+-                    "keyboard" => Some(1),
+-                    _ => None,
+-                },
+-            };
++            let builtin = (context == Context::World)
++                .then(|| Control::from_launcher_id(&record.id))
++                .flatten()
++                .filter(|control| *control != Control::Move || record.id == "move")
++                .map(|control| control as usize);
+             if let Some(builtin) = builtin {
+                 layout.builtins.insert(
+                     builtin,
+@@ -713,28 +708,6 @@ impl TouchControls {
+         placement
+     }
+ 
+-    fn touchpad_menu_placement(&self, context: Context, index: usize, aspect: f32) -> Placement {
+-        let factory = Geometry {
+-            x: if index == 0 { 0.057 } else { 0.18 },
+-            y: 0.066,
+-            width: 0.2024,
+-            height: 0.092,
+-            opacity: 1.0,
+-        };
+-        let geometry = self.touchpad
+-            .as_ref()
+-            .and_then(|profile| profile.layout(context).builtins.get(&index))
+-            .map(|button| button.geometry)
+-            .unwrap_or(factory);
+-        let mut placement = geometry.placement(aspect, false);
+-        placement.opacity = combined_opacity(self.touchpad_opacity(), placement.opacity);
+-        placement
+-    }
+-
+-    fn touchpad_menu_rect(&self, context: Context, index: usize, aspect: f32) -> [f32; 4] {
+-        self.touchpad_menu_placement(context, index, aspect).rect(aspect)
+-    }
+-
+     fn touchpad_opacity(&self) -> f32 {
+         self.touchpad.as_ref().map_or(1.0, |profile| profile.opacity)
+     }
+@@ -755,6 +728,10 @@ impl TouchControls {
+         self.touchpad_contacts.repeats(now)
+     }
+ 
++    pub fn touchpad_contact_was_reset(&self, id: u64) -> bool {
++        matches!(self.touchpad_contacts.fingers.get(&id), Some(None))
++    }
++
+     pub fn touchpad_contact(
+         &mut self,
+         id: u64,
+@@ -772,7 +749,7 @@ impl TouchControls {
+             return Delivery::default();
+         };
+         let aspect = self.aspect();
+-        let custom = profile
++        let hit = profile
+             .layout(context)
+             .custom
+             .iter()
+@@ -789,23 +766,6 @@ impl TouchControls {
+                     button.swipe,
+                 ))
+             });
+-        let hit = custom.or_else(|| {
+-            (context != Context::World).then_some(())?;
+-            [Input::Key(KeyCode::Escape), Input::Keyboard]
+-                .into_iter()
+-                .enumerate()
+-                .filter(|(index, _)| self.show_touchpad_builtin(context, *index))
+-                .find_map(|(i, input)| {
+-                    let rect = self.touchpad_menu_rect(context, i, aspect);
+-                    layout::contains(rect, point).then_some((
+-                        usize::MAX - i,
+-                        rect,
+-                        Binding::Single(input),
+-                        Trigger::Tap,
+-                        false,
+-                    ))
+-                })
+-        });
+         if let Some((index, rect, binding, trigger, swipe)) = hit {
+             return self.touchpad_contacts.begin(
+                 id,
+@@ -845,24 +805,6 @@ impl TouchControls {
+                     .flatten()
+                     .any(|contact| contact.index == index)
+         };
+-        if context != Context::World && self.show_touchpad_builtin(context, 0) {
+-            let placement = self.touchpad_menu_placement(context, 0, aspect);
+-            let escape = bounds(placement.rect(aspect));
+-            super::bedrock::panel(batch, atlas, escape, pressed(usize::MAX), placement.opacity);
+-            button_label(batch, atlas, escape, "ESC", placement.opacity);
+-        }
+-        if context != Context::World && self.show_touchpad_builtin(context, 1) {
+-            let placement = self.touchpad_menu_placement(context, 1, aspect);
+-            let keyboard = bounds(placement.rect(aspect));
+-            super::bedrock::button(
+-                batch,
+-                atlas,
+-                "bedrock/starling_open_source/command",
+-                keyboard,
+-                pressed(usize::MAX - 1),
+-                placement.opacity,
+-            );
+-        }
+         for (index, button) in profile
+             .layout(context)
+             .custom
+@@ -1066,8 +1008,9 @@ mod tests {
+         let profile = Profile::parse(br#"{
+             "version": 1, "layouts": {
+                 "inventory": [
+-                    {"id":"escape","x":0.1,"y":0.1,"width":0.1,"height":0.1,
+-                     "showInKeyboardMouseMode":true},
++                    {"id":"custom-e26d46ca-3a84-4461-b911-84aea929d79d",
++                     "x":0.1,"y":0.1,"width":0.1,"height":0.1,
++                     "key":"Esc","trigger":"tap","showInKeyboardMouseMode":true},
+                     {"id":"custom-98c5dd43-cbd0-46c8-b927-d963b8b7eb13",
+                      "x":0.5,"y":0.5,"width":0.15,"height":0.1,
+                      "key":"Space","showInKeyboardMouseMode":true},
+@@ -1225,24 +1168,78 @@ mod tests {
+         controls.viewport(844, 390);
+         controls.settings.experimental_pixel_touch = true;
+         assert_eq!(controls.touchpad_pixel_placement(Control::Jump).opacity, 0.2);
++    }
+ 
+-        let menu = Profile::parse(
+-            br#"{
+-                "version": 1, "opacity": 0.75,
+-                "layouts": {"inventory": [
+-                    {"id":"escape","x":0.05,"y":0.06,"width":0.2,"height":0.09,
+-                     "opacity":0.5}
+-                ]}
+-            }"#,
+-        )
++    #[test]
++    fn menu_draws_and_routes_only_its_configured_close_button() {
++        let menu = serde_json::json!([
++            {"id":"escape","x":0.057,"y":0.066,"width":0.2024,"height":0.092},
++            {"id":"keyboard","x":0.180,"y":0.066,"width":0.2024,"height":0.092},
++            {"id":"custom-e26d46ca-3a84-4461-b911-84aea929d79d","key":"Esc","label":"X",
++             "trigger":"hold","x":0.958573,"y":0.073784,"width":0.088119,"height":0.090996,
++             "opacity":0.5}
++        ]);
++        let size = [844, 390];
++        let atlas = HudAtlas::build(&horizon_assets::resource_source::ResourceSource::directory(
++            std::path::PathBuf::from("/nonexistent/horizon-touch-menu"),
++        ))
+         .unwrap();
+-        let mut controls = TouchControls {
+-            touchpad: Some(menu),
+-            ..TouchControls::default()
+-        };
+-        controls.viewport(844, 390);
+-        controls.settings.experimental_pixel_touch = true;
+-        assert_eq!(controls.touchpad_menu_placement(Context::Inventory, 0, 2.16).opacity, 0.375);
+-        assert_eq!(controls.touchpad_menu_placement(Context::Inventory, 1, 2.16).opacity, 0.75);
++        let now = Instant::now();
++        let close = [0.958573, 0.073784];
++        let escape = Input::Key(KeyCode::Escape);
++        for (context, scene) in [(Context::Inventory, "inventory"), (Context::Pause, "pause")] {
++            let mut file = serde_json::json!({
++                "version":1, "defaultsVersion":2, "opacity":0.75, "layouts":{}
++            });
++            file["layouts"][scene] = menu.clone();
++            let mut controls = TouchControls {
++                touchpad: Profile::parse(&serde_json::to_vec(&file).unwrap()),
++                ..TouchControls::default()
++            };
++            controls.viewport(size[0], size[1]);
++            controls.reset_touchpad(Some(context));
++
++            let profile = controls.touchpad.as_ref().unwrap();
++            let layout = profile.layout(context);
++            assert!(layout.builtins.is_empty());
++            assert_eq!(layout.custom.len(), 1);
++            assert_eq!(layout.custom[0].label, "X");
++            assert_eq!(combined_opacity(profile.opacity, layout.custom[0].geometry.opacity), 0.375);
++
++            let mut batch = HudBatch::new(size, crate::hud::GuiScale {
++                requested: 0, unicode: false,
++            });
++            controls.draw_touchpad(&mut batch, &atlas, context, controls.aspect());
++            assert!(!batch.vertices.is_empty());
++            assert!(batch.vertices.iter().all(|vertex|
++                vertex.pos[0] > batch.width * 0.9 && vertex.pos[1] < batch.height * 0.15
++            ));
++
++            for point in [[0.057, 0.066], [0.180, 0.066], [0.057, 0.934], [0.180, 0.934]] {
++                assert!(!controls.touchpad_contact(1, TouchPhase::Started, point, now).consumed);
++            }
++            for id in [2, 3] {
++                let down = controls.touchpad_contact(id, TouchPhase::Started, close, now);
++                assert!(down.consumed);
++                assert_eq!(down.edges, [Edge::Press(escape)]);
++                assert_eq!(controls.reset_touchpad(Some(Context::World)), [Edge::Release(escape)]);
++                assert!(controls.touchpad_contact_was_reset(id));
++                let moved = controls.touchpad_contact(id, TouchPhase::Moved, [0.5, 0.5], now);
++                assert!(moved.consumed);
++                assert_eq!(moved.swipe, [0.0; 2]);
++                let up = controls.touchpad_contact(id, TouchPhase::Ended, close, now);
++                assert!(up.consumed);
++                assert!(up.edges.is_empty());
++                assert!(!controls.touchpad_contact_was_reset(id));
++                controls.reset_touchpad(Some(context));
++            }
++
++            file["layouts"][scene] = serde_json::json!([]);
++            controls.touchpad = Profile::parse(&serde_json::to_vec(&file).unwrap());
++            batch.vertices.clear();
++            controls.draw_touchpad(&mut batch, &atlas, context, controls.aspect());
++            assert!(batch.vertices.is_empty());
++            assert!(!controls.touchpad_contact(4, TouchPhase::Started, close, now).consumed);
++        }
+     }
+ }
+diff --git a/crates/horizon-client/src/game/runtime/loading_screen.rs b/crates/horizon-client/src/game/runtime/loading_screen.rs
+index 6560f75..6c790d3 100644
+--- a/crates/horizon-client/src/game/runtime/loading_screen.rs
++++ b/crates/horizon-client/src/game/runtime/loading_screen.rs
+@@ -570,7 +570,9 @@ impl ApplicationHandler for App {
+                 );
+             }
+             if let App::Ready(game) = self {
+-                if game.host.gui_takes_touch()
++                if (game.host.gui_takes_touch()
++                    || (touch.phase != winit::event::TouchPhase::Started
++                        && game.host.touch.touchpad_contact_was_reset(touch.id as u64)))
+                     && game.host.menu_mouse_touch != Some(touch.id as u64)
+                     && game.host.route_touchpad_event(event_loop, touch)
+                 {
