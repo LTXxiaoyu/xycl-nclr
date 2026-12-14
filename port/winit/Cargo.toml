@@ -440,6 +440,7 @@ features = [
     "UIGeometry",
     "UIGestureRecognizer",
     "UIHoverGestureRecognizer",
+    "UICommand",
     "UIKey",
     "UIKeyConstants",
     "UIPress",
