@@ -94,6 +94,7 @@ nclr_compile_ios_sources "$MAIN_SOURCE" "$OUT/Objects"
     -framework CoreHaptics \
     -framework ImageIO \
     -framework UniformTypeIdentifiers \
+    -framework WebKit \
     "${IOS_OBJECTS[@]}" \
     "$STATIC_LIB" \
     -o "$APP/$APP_NAME"
@@ -192,6 +193,11 @@ mkdir -p "$APP/horizon-client/26.3"
 if [ -n "${RESOURCE_DIR:-}" ]; then
     test -f "$RESOURCE_DIR/horizon-resources.json"
     cp -R "$RESOURCE_DIR/"* "$APP/horizon-client/26.3/"
+fi
+
+# Original XYCL Android WebView UI (bundle root)
+if [ -d "$ROOT/ios/xyweb" ]; then
+    cp -R "$ROOT/ios/xyweb/." "$APP/"
 fi
 
 # Compile the native Icon Composer app icon before signing.

@@ -1,0 +1,1156 @@
+#import "XYCLBridge.h"
+#import "XYCLWebViewController.h"
+#import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
+#import <AVFoundation/AVFoundation.h>
+#import <ifaddrs.h>
+#import <arpa/inet.h>
+#import <netinet/in.h>
+#import <sys/socket.h>
+#import <string.h>
+
+@interface XYCLBridge () <UIDocumentPickerDelegate>
+@property (nonatomic, weak) XYCLWebViewController *controller;
+@property (nonatomic, strong) UIView *prepOverlay;
+@property (nonatomic, strong) UILabel *prepLabel;
+@property (nonatomic, strong) AVAudioPlayer *audioPlayer;
+@property (nonatomic, copy) NSString *pendingBackgroundKind;
+- (NSString *)accountsJSON;
+- (NSArray *)logEntries;
+- (UIViewController *)topPresenter;
+- (void)alertTitle:(NSString *)title message:(NSString *)message;
+- (void)showPreparationMessage:(NSString *)message;
+- (void)hidePreparation;
+- (void)performLaunch;
+- (void)shareLogPath:(NSString *)path;
+- (void)downloadFileURL:(NSString *)urlString filename:(NSString *)filename;
+- (void)notifyDownload:(NSString *)filename success:(BOOL)success message:(NSString *)message;
+- (void)fetchAsyncURL:(NSString *)urlString requestId:(id)requestId;
+- (NSString *)fetchTextSync:(NSString *)urlString;
+- (void)playSoundNamed:(NSString *)name;
+- (void)pickBackgroundOfKind:(NSString *)kind;
+- (void)storeBackgroundPath:(NSString *)urlPath kind:(NSString *)kind;
+- (void)reloadStorage;
+@end
+
+static NSString *XYCLJSONString(id object) {
+    if (!object || ![NSJSONSerialization isValidJSONObject:object]) return nil;
+    NSData *data = [NSJSONSerialization dataWithJSONObject:object options:0 error:nil];
+    return data ? [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding] : nil;
+}
+
+static id XYCLParseJSON(NSString *string) {
+    if (![string isKindOfClass:NSString.class] || string.length == 0) return nil;
+    NSData *data = [string dataUsingEncoding:NSUTF8StringEncoding];
+    if (!data) return nil;
+    return [NSJSONSerialization JSONObjectWithData:data options:0 error:nil];
+}
+
+static NSString *XYCLJSArg(id object) {
+    NSArray *wrapper = @[object ?: NSNull.null];
+    NSData *data = [NSJSONSerialization dataWithJSONObject:wrapper options:0 error:nil];
+    if (!data) return @"null";
+    NSString *text = [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding];
+    if (text.length >= 2) return [text substringWithRange:NSMakeRange(1, text.length - 2)];
+    return @"null";
+}
+
+static NSString *XYCLDocsPath(void) {
+    NSString *path = NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES).firstObject;
+    return path.length ? path : NSTemporaryDirectory();
+}
+
+static NSString *XYCLResolvedPath(NSString *path) {
+    if (![path isKindOfClass:NSString.class]) return XYCLDocsPath();
+    NSString *text = [path stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+    if (text.length == 0) return XYCLDocsPath();
+    if ([text hasPrefix:@"/"]) return [text stringByStandardizingPath];
+    if ([text hasPrefix:@"file://"]) {
+        NSURL *url = [NSURL URLWithString:text];
+        if (url.isFileURL && url.path.length) return url.path;
+    }
+    NSString *trimmed = [text stringByTrimmingCharactersInSet:[NSCharacterSet characterSetWithCharactersInString:@"/"]];
+    return [[XYCLDocsPath() stringByAppendingPathComponent:trimmed] stringByStandardizingPath];
+}
+
+static NSString *XYCLRelativePath(NSString *path) {
+    NSString *docs = XYCLDocsPath();
+    if ([path isEqualToString:docs]) return @"";
+    NSString *prefix = [docs stringByAppendingString:@"/"];
+    if ([path hasPrefix:prefix]) return [path substringFromIndex:prefix.length];
+    return path ?: @"";
+}
+
+static id XYCLArg(NSArray *args, NSUInteger index) {
+    return index < args.count ? args[index] : nil;
+}
+
+static NSString *XYCLStringArg(NSArray *args, NSUInteger index) {
+    id value = XYCLArg(args, index);
+    if ([value isKindOfClass:NSString.class]) return value;
+    if ([value isKindOfClass:NSNumber.class]) return [value stringValue];
+    return @"";
+}
+
+static BOOL XYCLBoolArg(NSArray *args, NSUInteger index) {
+    id value = XYCLArg(args, index);
+    if ([value isKindOfClass:NSNumber.class]) return [value boolValue];
+    if ([value isKindOfClass:NSString.class]) {
+        NSString *text = [value lowercaseString];
+        return [text isEqualToString:@"true"] || [text isEqualToString:@"1"] || [text isEqualToString:@"yes"] || [text isEqualToString:@"on"];
+    }
+    return NO;
+}
+
+static NSInteger XYCLIntegerArg(NSArray *args, NSUInteger index) {
+    id value = XYCLArg(args, index);
+    if ([value isKindOfClass:NSNumber.class]) return [value integerValue];
+    if ([value isKindOfClass:NSString.class]) return [value integerValue];
+    return 0;
+}
+
+static double XYCLDoubleArg(NSArray *args, NSUInteger index) {
+    id value = XYCLArg(args, index);
+    if ([value isKindOfClass:NSNumber.class]) return [value doubleValue];
+    if ([value isKindOfClass:NSString.class]) return [value doubleValue];
+    return 0;
+}
+
+static NSString *XYCLWifiAddress(void) {
+    NSString *fallback = @"";
+    struct ifaddrs *interfaces = NULL;
+    if (getifaddrs(&interfaces) != 0) return @"";
+    for (struct ifaddrs *entry = interfaces; entry; entry = entry->ifa_next) {
+        if (!entry->ifa_addr || entry->ifa_addr->sa_family != AF_INET) continue;
+        char address[INET_ADDRSTRLEN] = {0};
+        struct sockaddr_in *addr = (struct sockaddr_in *)entry->ifa_addr;
+        if (!inet_ntop(AF_INET, &addr->sin_addr, address, sizeof(address))) continue;
+        NSString *ip = [NSString stringWithUTF8String:address];
+        if (!ip.length) continue;
+        if (strcmp(entry->ifa_name, "en0") == 0) { fallback = ip; break; }
+        if (fallback.length == 0 && strcmp(entry->ifa_name, "lo0") != 0) fallback = ip;
+    }
+    freeifaddrs(interfaces);
+    return fallback ?: @"";
+}
+
+static NSString *XYCLSoundURL(NSString *name) {
+    if (![name isKindOfClass:NSString.class] || name.length == 0) return nil;
+    NSString *clean = name.lastPathComponent;
+    NSString *path = [[NSBundle mainBundle] pathForResource:clean ofType:nil inDirectory:@"sounds"];
+    if (path.length == 0) path = [[NSBundle mainBundle] pathForResource:clean ofType:nil];
+    return path;
+}
+
+@implementation XYCLBridge
+
+- (instancetype)initWithController:(XYCLWebViewController *)controller {
+    self = [super init];
+    if (self) {
+        _controller = controller;
+    }
+    return self;
+}
+
+- (void)bootstrap {
+    [self reloadStorage];
+}
+
+- (void)reloadStorage {
+}
+
+#pragma mark - Accounts
+
+- (NSString *)accountsJSON {
+    NCLRAuth *auth = [NCLRAuth shared];
+    NSMutableArray *list = [NSMutableArray array];
+    NSString *current = @"";
+    NSDictionary *selected = auth.selectedAccount;
+    if ([selected isKindOfClass:NSDictionary.class]) current = selected[@"name"] ?: @"";
+    for (id item in auth.accounts) {
+        if (![item isKindOfClass:NSDictionary.class]) continue;
+        NSString *name = item[@"name"];
+        if (![name isKindOfClass:NSString.class] || name.length == 0) continue;
+        [list addObject:@{@"name": name}];
+    }
+    return XYCLJSONString(@{@"current": current, @"accounts": list}) ?: @"{}";
+}
+
+- (id)createAccountNamed:(NSString *)rawName {
+    NSString *name = [rawName stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+    if (!NCLRIsValidPlayerName(name)) {
+        return @{@"ok": @NO, @"err": @"名字只能包含字母、数字和下划线，长度 1-16"};
+    }
+    NCLRAuth *auth = [NCLRAuth shared];
+    NSDictionary *profile = nil;
+    for (id item in NCLROfflineProfiles()) {
+        if (![item isKindOfClass:NSDictionary.class]) continue;
+        if ([item[@"name"] isEqualToString:name]) { profile = item; break; }
+    }
+    if (!profile) {
+        NCLRCreateDirectory(NCLROfflineDirectory());
+        NSString *file = [NSString stringWithFormat:@"nclr-%@.json", [[NSUUID UUID] UUIDString].lowercaseString];
+        profile = @{@"name": name, @"uuid": NCLROfflineUUID(name) ?: @"", @"file": file, @"cape": @""};
+        if (!NCLRSaveOfflineProfile(profile, @"", NO)) {
+            return @{@"ok": @NO, @"err": @"创建离线账户失败"};
+        }
+    }
+    [auth selectAccount:NCLRTypedOfflineAccount(profile)];
+    NSDictionary *state = XYCLParseJSON([self accountsJSON]) ?: @{};
+    return @{@"ok": @YES, @"current": state[@"current"] ?: name, @"accounts": state[@"accounts"] ?: @[]};
+}
+
+- (id)selectAccountNamed:(NSString *)name {
+    NCLRAuth *auth = [NCLRAuth shared];
+    for (id item in auth.accounts) {
+        if ([item isKindOfClass:NSDictionary.class] && [item[@"name"] isEqualToString:name]) {
+            [auth selectAccount:item];
+            return @YES;
+        }
+    }
+    return @NO;
+}
+
+- (id)deleteAccountNamed:(NSString *)name {
+    NCLRAuth *auth = [NCLRAuth shared];
+    for (id item in [auth.accounts copy]) {
+        if ([item isKindOfClass:NSDictionary.class] && [item[@"name"] isEqualToString:name]) {
+            [auth removeAccount:item];
+            break;
+        }
+    }
+    if (!auth.selectedAccount && auth.accounts.count > 0) {
+        [auth selectAccount:auth.accounts.firstObject];
+    }
+    return @YES;
+}
+
+#pragma mark - Versions and mods
+
+- (NSString *)installedVersionsJSON {
+    NCLRStore *store = [NCLRStore shared];
+    if (store.versions.count == 0) {
+        [store addVersionNamed:@"Minecraft 26.3" game:@"26.3" loader:@"Vanilla"];
+    }
+    NSMutableArray *versions = [NSMutableArray array];
+    for (NCLRVersion *version in store.versions) {
+        NSString *value = version.gameVersion.length ? version.gameVersion : version.identifier;
+        if (value.length && ![versions containsObject:value]) [versions addObject:value];
+    }
+    return XYCLJSONString(versions) ?: @"[]";
+}
+
+- (id)selectVersionNamed:(NSString *)name {
+    NCLRStore *store = [NCLRStore shared];
+    for (NCLRVersion *version in store.versions) {
+        if ([version.identifier isEqualToString:name] || [version.gameVersion isEqualToString:name] || [version.name isEqualToString:name]) {
+            [store selectVersion:version];
+            return @YES;
+        }
+    }
+    return @NO;
+}
+
+- (id)deleteVersionNamed:(NSString *)name {
+    if ([name isEqualToString:@"26.3"] || name.length == 0) return @NO;
+    NCLRStore *store = [NCLRStore shared];
+    for (NCLRVersion *version in [store.versions copy]) {
+        if ([version.identifier isEqualToString:name] || [version.gameVersion isEqualToString:name] || [version.name isEqualToString:name]) {
+            [store deleteVersion:version];
+            return @YES;
+        }
+    }
+    return @NO;
+}
+
+- (NSString *)modsJSON {
+    NCLRStore *store = [NCLRStore shared];
+    [store reloadMods];
+    NSMutableArray *items = [NSMutableArray array];
+    for (NCLRMod *mod in store.mods) {
+        NSString *title = mod.identifier.length ? mod.identifier : ([mod.name stringByDeletingPathExtension] ?: @"");
+        [items addObject:@{
+            @"name": mod.name ?: @"",
+            @"title": title ?: @"",
+            @"enabled": @(mod.enabled),
+            @"size": @(mod.size),
+            @"loader": @"Horizon",
+            @"game": @"26.3",
+            @"type": @"mod",
+            @"deps": @[]
+        }];
+    }
+    return XYCLJSONString(items) ?: @"[]";
+}
+
+- (NCLRMod *)modNamed:(NSString *)name {
+    if (name.length == 0) return nil;
+    for (NCLRMod *mod in [NCLRStore shared].mods) {
+        if ([mod.name isEqualToString:name]) return mod;
+    }
+    return nil;
+}
+
+#pragma mark - Logs
+
+- (NSArray *)logEntries {
+    NSFileManager *fm = [NSFileManager defaultManager];
+    NSString *docs = XYCLDocsPath();
+    NSMutableArray *entries = [NSMutableArray array];
+    NSDateFormatter *formatter = [[NSDateFormatter alloc] init];
+    formatter.dateFormat = @"yyyy-MM-dd HH:mm";
+    NSMutableArray *paths = [NSMutableArray array];
+    for (NSString *name in [fm contentsOfDirectoryAtPath:docs error:nil]) {
+        if ([name.pathExtension.lowercaseString isEqualToString:@"log"]) [paths addObject:[docs stringByAppendingPathComponent:name]];
+    }
+    NSString *logsDir = [docs stringByAppendingPathComponent:@"logs"];
+    for (NSString *name in [fm contentsOfDirectoryAtPath:logsDir error:nil]) {
+        if ([name.pathExtension.lowercaseString isEqualToString:@"log"]) [paths addObject:[logsDir stringByAppendingPathComponent:name]];
+    }
+    for (NSString *path in paths) {
+        NSDictionary *attrs = [fm attributesOfItemAtPath:path error:nil];
+        if (!attrs) continue;
+        NSDate *date = attrs[NSFileModificationDate] ?: [NSDate date];
+        unsigned long long bytes = [attrs[NSFileSize] unsignedLongLongValue];
+        NSString *sizeText;
+        if (bytes < 1024) sizeText = [NSString stringWithFormat:@"%llu B", bytes];
+        else if (bytes < 1024 * 1024) sizeText = [NSString stringWithFormat:@"%.1f KB", bytes / 1024.0];
+        else sizeText = [NSString stringWithFormat:@"%.1f MB", bytes / (1024.0 * 1024.0)];
+        [entries addObject:[@{@"path": path, @"name": path.lastPathComponent ?: @"", @"timeText": [formatter stringFromDate:date] ?: @"", @"sizeText": sizeText, @"_date": date} mutableCopy]];
+    }
+    [entries sortUsingComparator:^NSComparisonResult(NSDictionary *a, NSDictionary *b) {
+        return [b[@"_date"] compare:a[@"_date"]];
+    }];
+    NSMutableArray *out = [NSMutableArray array];
+    for (NSDictionary *entry in entries) {
+        [out addObject:@{@"path": entry[@"path"], @"name": entry[@"name"], @"timeText": entry[@"timeText"], @"sizeText": entry[@"sizeText"]}];
+    }
+    return out;
+}
+
+- (void)uiLog:(NSString *)message {
+    if (![message isKindOfClass:NSString.class] || message.length == 0) return;
+    NSDateFormatter *formatter = [[NSDateFormatter alloc] init];
+    formatter.dateFormat = @"yyyy-MM-dd HH:mm:ss";
+    NSString *line = [NSString stringWithFormat:@"[%@] %@\n", [formatter stringFromDate:[NSDate date]], message];
+    NSString *path = [XYCLDocsPath() stringByAppendingPathComponent:@"xy_ui.log"];
+    NSFileManager *fm = [NSFileManager defaultManager];
+    if (![fm fileExistsAtPath:path]) {
+        [line writeToFile:path atomically:YES encoding:NSUTF8StringEncoding error:nil];
+        return;
+    }
+    NSFileHandle *handle = [NSFileHandle fileHandleForWritingAtPath:path];
+    if (!handle) return;
+    @try {
+        [handle seekToEndOfFile];
+        [handle writeData:[line dataUsingEncoding:NSUTF8StringEncoding]];
+    } @catch (__unused NSException *exception) {
+    }
+    [handle closeFile];
+}
+
+- (void)shareLogPath:(NSString *)selector {
+    NSArray *entries = [self logEntries];
+    NSMutableArray *chosen = [NSMutableArray array];
+    NSString *filter = selector ?: @"";
+    for (NSDictionary *entry in entries) {
+        if (filter.length == 0 || [filter isEqualToString:@"ALL"] || [filter isEqualToString:@"GAME"] ||
+            [filter isEqualToString:entry[@"path"]] || [filter isEqualToString:entry[@"name"]]) {
+            [chosen addObject:entry];
+        }
+    }
+    if (chosen.count == 0) [chosen addObjectsFromArray:entries];
+    NSMutableString *text = [NSMutableString string];
+    for (NSDictionary *entry in chosen) {
+        NSString *body = [NSString stringWithContentsOfFile:entry[@"path"] encoding:NSUTF8StringEncoding error:nil];
+        [text appendFormat:@"===== %@ (%@) =====\n%@\n\n", entry[@"name"], entry[@"timeText"], body ?: @""];
+    }
+    if (text.length == 0) [text appendString:@"No logs.\n"];
+    NSString *path = [NSTemporaryDirectory() stringByAppendingPathComponent:@"xycl-logs.txt"];
+    NSError *writeError = nil;
+    if (![text writeToFile:path atomically:YES encoding:NSUTF8StringEncoding error:&writeError]) {
+        dispatch_async(dispatch_get_main_queue(), ^{
+            NSString *js = [NSString stringWithFormat:@"window.onLogShared && window.onLogShared(false, %@);", XYCLJSArg(writeError.localizedDescription ?: @"写入日志失败")];
+            [self.controller evalJS:js];
+        });
+        return;
+    }
+    dispatch_async(dispatch_get_main_queue(), ^{
+        UIViewController *presenter = [self topPresenter];
+        if (!presenter) {
+            [self.controller evalJS:@"window.onLogShared && window.onLogShared(false, 'no presenter');"];
+            return;
+        }
+        UIActivityViewController *controller = [[UIActivityViewController alloc] initWithActivityItems:@[[NSURL fileURLWithPath:path]] applicationActivities:nil];
+        UIPopoverPresentationController *popover = controller.popoverPresentationController;
+        if (popover) {
+            popover.sourceView = presenter.view;
+            popover.sourceRect = CGRectMake(CGRectGetMidX(presenter.view.bounds), CGRectGetMidY(presenter.view.bounds), 0, 0);
+            popover.permittedArrowDirections = 0;
+        }
+        controller.completionWithItemsHandler = ^(UIActivityType type, BOOL completed, NSArray *items, NSError *error) {
+            dispatch_async(dispatch_get_main_queue(), ^{
+                [self.controller evalJS:@"window.onLogShared && window.onLogShared(true, '');"];
+            });
+        };
+        [presenter presentViewController:controller animated:YES completion:nil];
+    });
+}
+
+#pragma mark - Files
+
+- (NSString *)listDirectoryJSON:(NSString *)path extension:(NSString *)extension {
+    NSString *resolved = XYCLResolvedPath(path);
+    NSString *relative = XYCLRelativePath(resolved);
+    NSFileManager *fm = [NSFileManager defaultManager];
+    BOOL isDirectory = NO;
+    if (![fm fileExistsAtPath:resolved isDirectory:&isDirectory] || !isDirectory) {
+        return XYCLJSONString(@{@"ok": @NO, @"err": @"目录不存在", @"path": relative, @"parent": @"", @"dirs": @[], @"files": @[]}) ?: @"{}";
+    }
+    NSMutableArray *dirs = [NSMutableArray array];
+    NSMutableArray *files = [NSMutableArray array];
+    NSString *wantedExtension = [extension isKindOfClass:NSString.class] ? extension.lowercaseString : @"";
+    for (NSString *name in [fm contentsOfDirectoryAtPath:resolved error:nil]) {
+        if ([name hasPrefix:@"."]) continue;
+        NSString *full = [resolved stringByAppendingPathComponent:name];
+        BOOL childDirectory = NO;
+        if (![fm fileExistsAtPath:full isDirectory:&childDirectory]) continue;
+        if (childDirectory) [dirs addObject:name];
+        else if (wantedExtension.length == 0 || [name.pathExtension.lowercaseString isEqualToString:wantedExtension]) [files addObject:name];
+    }
+    [dirs sortUsingSelector:@selector(localizedCaseInsensitiveCompare:)];
+    [files sortUsingSelector:@selector(localizedCaseInsensitiveCompare:)];
+    NSString *parent = @"";
+    if (relative.length > 0) {
+        NSString *candidate = relative.stringByDeletingLastPathComponent;
+        if (candidate.length > 0 && ![candidate isEqualToString:@"."] && ![candidate isEqualToString:@"/"]) parent = candidate;
+    }
+    NSDictionary *result = @{@"ok": @YES, @"path": relative, @"parent": parent, @"dirs": dirs, @"files": files};
+    return XYCLJSONString(result) ?: @"{}";
+}
+
+#pragma mark - Launch
+
+- (void)performLaunch {
+    if (NCLRHardwareGameActive) return;
+    NCLRAuth *auth = [NCLRAuth shared];
+    __block NSDictionary *account = auth.selectedAccount;
+    if (![account isKindOfClass:NSDictionary.class]) {
+        [self hidePreparation];
+        [self alertTitle:@"请先选择账户" message:@"请先在首页创建或选择一个游戏账户。"];
+        return;
+    }
+    NSString *type = account[@"type"] ?: @"";
+    BOOL microsoft = [type isEqualToString:@"msa"];
+    BOOL offline = [type isEqualToString:@"offline"];
+    NSString *token = offline ? nil : NCLRReadAccountSecret(account[@"key"]);
+    if (microsoft && (!token.length || NCLRTokenExpired(token))) {
+        [self showPreparationMessage:@"正在续期 Microsoft 登录…"];
+        __weak XYCLBridge *weakSelf = self;
+        [auth refreshAccount:account completion:^(NSDictionary *renewed, NSError *error) {
+            dispatch_async(dispatch_get_main_queue(), ^{
+                XYCLBridge *strongSelf = weakSelf;
+                if (!strongSelf) return;
+                if (error || !renewed) {
+                    [strongSelf hidePreparation];
+                    [strongSelf alertTitle:@"登录续期失败" message:error.localizedDescription ?: @"请重新登录 Microsoft 账户。"];
+                    return;
+                }
+                if (![auth.selectedAccount[@"key"] isEqual:account[@"key"]]) return;
+                account = renewed;
+                if ([auth.uuid isEqual:account[@"uuid"]]) [auth loadMicrosoftAccount:account];
+                [strongSelf performLaunch];
+            });
+        }];
+        return;
+    }
+
+    NSString *resources = [XYCLDocsPath() stringByAppendingPathComponent:@"horizon-client/26.3"];
+    NSFileManager *files = [NSFileManager defaultManager];
+    NSArray<NSString *> *required = @[@"horizon-resources.json", @"assets/minecraft/sounds.json", @"assets/minecraft/sounds"];
+    BOOL assetsReady = YES;
+    for (NSString *relative in required) {
+        if (![files fileExistsAtPath:[resources stringByAppendingPathComponent:relative]]) { assetsReady = NO; break; }
+    }
+    if (!assetsReady) {
+        if ([NCLRResourcePreparer shared].preparing) {
+            [self showPreparationMessage:@"正在准备游戏资源…"];
+            return;
+        }
+        [self showPreparationMessage:@"正在准备游戏资源…"];
+        __weak XYCLBridge *weakSelf = self;
+        [[NCLRResourcePreparer shared] prepareWithProgress:nil completion:^(NSString *error) {
+            dispatch_async(dispatch_get_main_queue(), ^{
+                XYCLBridge *strongSelf = weakSelf;
+                if (!strongSelf) return;
+                if (error.length) {
+                    [strongSelf hidePreparation];
+                    [strongSelf alertTitle:@"资源准备失败" message:error];
+                    return;
+                }
+                [strongSelf performLaunch];
+            });
+        }];
+        return;
+    }
+    [self hidePreparation];
+
+    NSString *touchController = NCLRActiveTouchController();
+    NSError *touchError = nil;
+    BOOL touchReady = YES;
+    if ([touchController isEqualToString:@"touchpad"]) {
+        touchReady = [NCLRReadTouchpadProfile() prepareForGameWithError:&touchError];
+    } else {
+        touchReady = [NCLRKeymap.shared saveWithError:&touchError];
+    }
+    if (!touchReady) {
+        [self alertTitle:@"触控配置失败" message:touchError.localizedDescription ?: @"无法保存触控布局。"];
+        return;
+    }
+    NSString *game = XYCLDocsPath();
+    NCLRCreateDirectory(game);
+    NCLRWriteWasmMemoryCap(NCLRWasmMemoryMib());
+    NSString *sessionPath = [NSTemporaryDirectory() stringByAppendingPathComponent:@"nclr-session.json"];
+    setenv("HORIZON_HOME", game.UTF8String, 1);
+    setenv("HORIZON_IOS_TOUCH_CONTROLLER", touchController.UTF8String, 1);
+    unsetenv("HORIZON_OFFLINE_SKIN");
+    unsetenv("HORIZON_OFFLINE_CAPE");
+    unsetenv("HORIZON_OFFLINE_SKIN_MODEL");
+    if (offline) {
+        unsetenv("HORIZON_SESSION_FILE");
+        [files removeItemAtPath:sessionPath error:nil];
+        setenv("HORIZON_PLAYER_NAME", [(NSString *)account[@"name"] UTF8String], 1);
+        NSString *skinPath = NCLROfflineSkinPath(account);
+        if (skinPath.length > 0 && [files fileExistsAtPath:skinPath]) {
+            setenv("HORIZON_OFFLINE_SKIN", skinPath.UTF8String, 1);
+            setenv("HORIZON_OFFLINE_SKIN_MODEL",
+                   [NCLRString(account[@"skin"]) length] && [account[@"slim"] boolValue] ? "slim" : "classic", 1);
+        }
+        NSString *capePath = NCLRString(account[@"cape"]);
+        if (capePath.length > 0 && [files fileExistsAtPath:capePath]) {
+            setenv("HORIZON_OFFLINE_CAPE", capePath.UTF8String, 1);
+        }
+    } else {
+        NSMutableDictionary *session = [@{
+            @"name": account[@"name"], @"uuid": account[@"uuid"], @"access_token": token, @"user_type": type
+        } mutableCopy];
+        if (!microsoft) session[@"yggdrasil_api"] = account[@"api"];
+        NSData *sessionData = [NSJSONSerialization dataWithJSONObject:session options:0 error:nil];
+        if (![sessionData writeToFile:sessionPath options:NSDataWritingAtomic | NSDataWritingFileProtectionCompleteUntilFirstUserAuthentication error:nil] ||
+            ![files setAttributes:@{NSFilePosixPermissions: @0600} ofItemAtPath:sessionPath error:nil]) {
+            [files removeItemAtPath:sessionPath error:nil];
+            [self alertTitle:@"无法启动游戏" message:@"无法建立游戏会话，请检查设备可用空间。"];
+            return;
+        }
+        setenv("HORIZON_SESSION_FILE", sessionPath.UTF8String, 1);
+        unsetenv("HORIZON_PLAYER_NAME");
+        NSDictionary *appearance = microsoft ? NCLRReadAppearance(account[@"uuid"]) : nil;
+        NSString *skinPath = microsoft ? NCLRTextureCache(account[@"uuid"], @"skin.png") : nil;
+        NSString *capePath = microsoft ? NCLRTextureCache(account[@"uuid"], @"cape.png") : nil;
+        NSDictionary *skin = NCLRActiveTexture(appearance, @"skins");
+        if (skin && skinPath && [files fileExistsAtPath:skinPath]) {
+            setenv("HORIZON_OFFLINE_SKIN", skinPath.UTF8String, 1);
+            BOOL slim = [NCLRString(skin[@"variant"]).lowercaseString isEqualToString:@"slim"];
+            setenv("HORIZON_OFFLINE_SKIN_MODEL", slim ? "slim" : "classic", 1);
+        }
+        if (NCLRActiveTexture(appearance, @"capes") && capePath && [files fileExistsAtPath:capePath]) {
+            setenv("HORIZON_OFFLINE_CAPE", capePath.UTF8String, 1);
+        }
+    }
+    int result = [NCLRGameLaunchCoordinator runFromWindow:self.controller.view.window resources:resources
+                                                 gameHome:game sessionPath:sessionPath];
+    if (result != 0) {
+        [self alertTitle:@"启动失败" message:@"引擎未接受启动请求，请重新登录或重新启动应用。"];
+    }
+}
+
+- (id)launchGame {
+    if (NCLRHardwareGameActive) return @NO;
+    if ([NCLRResourcePreparer shared].preparing) {
+        [self showPreparationMessage:@"正在准备游戏资源…"];
+        return @YES;
+    }
+    dispatch_async(dispatch_get_main_queue(), ^{
+        [self performLaunch];
+    });
+    return @YES;
+}
+
+#pragma mark - Preparation overlay and alerts
+
+- (void)showPreparationMessage:(NSString *)message {
+    if (![NSThread isMainThread]) {
+        dispatch_async(dispatch_get_main_queue(), ^{ [self showPreparationMessage:message]; });
+        return;
+    }
+    UIView *host = self.controller.view;
+    if (!host) return;
+    if (self.prepOverlay) {
+        self.prepLabel.text = message;
+        return;
+    }
+    UIView *overlay = [[UIView alloc] initWithFrame:host.bounds];
+    overlay.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+    overlay.backgroundColor = [UIColor colorWithWhite:0 alpha:0.62];
+    UILabel *label = [[UILabel alloc] initWithFrame:CGRectInset(overlay.bounds, 32, 0)];
+    label.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+    label.text = message;
+    label.textColor = UIColor.whiteColor;
+    label.font = [UIFont systemFontOfSize:18 weight:UIFontWeightMedium];
+    label.textAlignment = NSTextAlignmentCenter;
+    label.numberOfLines = 0;
+    [overlay addSubview:label];
+    [host addSubview:overlay];
+    self.prepOverlay = overlay;
+    self.prepLabel = label;
+}
+
+- (void)hidePreparation {
+    if (![NSThread isMainThread]) {
+        dispatch_async(dispatch_get_main_queue(), ^{ [self hidePreparation]; });
+        return;
+    }
+    [self.prepOverlay removeFromSuperview];
+    self.prepOverlay = nil;
+    self.prepLabel = nil;
+}
+
+- (UIViewController *)topPresenter {
+    UIWindow *window = self.controller.view.window ?: UIApplication.sharedApplication.windows.firstObject;
+    UIViewController *controller = window.rootViewController;
+    while (controller.presentedViewController) controller = controller.presentedViewController;
+    return controller;
+}
+
+- (void)alertTitle:(NSString *)title message:(NSString *)message {
+    if (![NSThread isMainThread]) {
+        dispatch_async(dispatch_get_main_queue(), ^{ [self alertTitle:title message:message]; });
+        return;
+    }
+    UIViewController *presenter = [self topPresenter];
+    if (!presenter) return;
+    UIAlertController *alert = [UIAlertController alertControllerWithTitle:title message:message preferredStyle:UIAlertControllerStyleAlert];
+    [alert addAction:[UIAlertAction actionWithTitle:@"好" style:UIAlertActionStyleDefault handler:nil]];
+    [presenter presentViewController:alert animated:YES completion:nil];
+}
+
+#pragma mark - Network
+
+- (void)downloadFileURL:(NSString *)urlString filename:(NSString *)filename {
+    NSString *name = filename.length ? filename : urlString.lastPathComponent;
+    if (name.length == 0) name = @"download.bin";
+    NSString *dest = XYCLResolvedPath(name);
+    NSError *dirError = nil;
+    [[NSFileManager defaultManager] createDirectoryAtPath:dest.stringByDeletingLastPathComponent
+                              withIntermediateDirectories:YES attributes:nil error:&dirError];
+    NSURL *url = [NSURL URLWithString:urlString];
+    if (!url || !( [url.scheme.lowercaseString isEqualToString:@"http"] || [url.scheme.lowercaseString isEqualToString:@"https"] )) {
+        [self notifyDownload:filename success:NO message:@"无效的下载链接"];
+        return;
+    }
+    NSURLRequest *request = [NSURLRequest requestWithURL:url cachePolicy:NSURLRequestReloadIgnoringLocalCacheData timeoutInterval:180];
+    NSString *downloadName = filename;
+    __weak XYCLBridge *weakSelf = self;
+    NSURLSessionDownloadTask *task = [[NSURLSession sharedSession] downloadTaskWithRequest:request completionHandler:^(NSURL *location, NSURLResponse *response, NSError *error) {
+        NSInteger status = [response isKindOfClass:NSHTTPURLResponse.class] ? ((NSHTTPURLResponse *)response).statusCode : 0;
+        BOOL ok = NO;
+        NSString *message = @"";
+        if (location && !error && (status == 0 || (status >= 200 && status < 300))) {
+            [[NSFileManager defaultManager] removeItemAtPath:dest error:nil];
+            NSError *moveError = nil;
+            ok = [[NSFileManager defaultManager] moveItemAtURL:location toURL:[NSURL fileURLWithPath:dest] error:&moveError];
+            if (!ok) message = moveError.localizedDescription ?: @"保存文件失败";
+        } else {
+            message = error.localizedDescription ?: [NSString stringWithFormat:@"HTTP %ld", (long)status];
+        }
+        XYCLBridge *strongSelf = weakSelf;
+        if (!strongSelf) return;
+        [strongSelf notifyDownload:downloadName success:ok message:message];
+    }];
+    [task resume];
+}
+
+- (void)notifyDownload:(NSString *)filename success:(BOOL)success message:(NSString *)message {
+    dispatch_async(dispatch_get_main_queue(), ^{
+        NSString *js = [NSString stringWithFormat:@"window.onDownloadComplete && window.onDownloadComplete(%@, %@, %@);",
+                        XYCLJSArg(filename ?: @""), success ? @"true" : @"false", XYCLJSArg(message ?: @"")];
+        [self.controller evalJS:js];
+    });
+}
+
+- (void)fetchAsyncURL:(NSString *)urlString requestId:(id)requestId {
+    NSURL *url = [NSURL URLWithString:urlString];
+    if (!url || !( [url.scheme.lowercaseString isEqualToString:@"http"] || [url.scheme.lowercaseString isEqualToString:@"https"] )) {
+        id identifier = requestId ?: @0;
+        NSString *js = [NSString stringWithFormat:@"window.__xyFetchDone && window.__xyFetchDone(%@, 0, '');", XYCLJSArg(identifier)];
+        dispatch_async(dispatch_get_main_queue(), ^{ [self.controller evalJS:js]; });
+        return;
+    }
+    NSURLRequest *request = [NSURLRequest requestWithURL:url cachePolicy:NSURLRequestReloadIgnoringLocalCacheData timeoutInterval:30];
+    __weak XYCLBridge *weakSelf = self;
+    [[[NSURLSession sharedSession] dataTaskWithRequest:request completionHandler:^(NSData *data, NSURLResponse *response, NSError *error) {
+        NSInteger status = [response isKindOfClass:NSHTTPURLResponse.class] ? ((NSHTTPURLResponse *)response).statusCode : 0;
+        NSString *text = @"";
+        if (data.length && !error) {
+            text = [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding];
+            if (!text) text = [[NSString alloc] initWithData:data encoding:NSISOLatin1StringEncoding] ?: @"";
+        }
+        XYCLBridge *strongSelf = weakSelf;
+        if (!strongSelf) return;
+        id identifier = requestId ?: @0;
+        NSString *js = [NSString stringWithFormat:@"window.__xyFetchDone && window.__xyFetchDone(%@, %ld, %@);",
+                        XYCLJSArg(identifier), (long)status, XYCLJSArg(text ?: @"")];
+        dispatch_async(dispatch_get_main_queue(), ^{ [strongSelf.controller evalJS:js]; });
+    }] resume];
+}
+
+- (NSString *)fetchTextSync:(NSString *)urlString {
+    NSURL *url = [NSURL URLWithString:urlString];
+    if (!url || !( [url.scheme.lowercaseString isEqualToString:@"http"] || [url.scheme.lowercaseString isEqualToString:@"https"] )) return @"";
+    NSURLRequest *request = [NSURLRequest requestWithURL:url cachePolicy:NSURLRequestReloadIgnoringLocalCacheData timeoutInterval:15];
+    dispatch_semaphore_t semaphore = dispatch_semaphore_create(0);
+    __block NSString *result = @"";
+    [[[NSURLSession sharedSession] dataTaskWithRequest:request completionHandler:^(NSData *data, NSURLResponse *response, NSError *error) {
+        NSInteger status = [response isKindOfClass:NSHTTPURLResponse.class] ? ((NSHTTPURLResponse *)response).statusCode : 0;
+        if (data.length && !error && (status == 0 || (status >= 200 && status < 300))) {
+            NSString *text = [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding];
+            if (text) result = text;
+        }
+        dispatch_semaphore_signal(semaphore);
+    }] resume];
+    dispatch_semaphore_wait(semaphore, dispatch_time(DISPATCH_TIME_NOW, (int64_t)(18 * NSEC_PER_SEC)));
+    return result ?: @"";
+}
+
+#pragma mark - Audio and background
+
+- (void)playSoundNamed:(NSString *)name {
+    NSString *path = XYCLSoundURL(name);
+    if (path.length == 0) return;
+    NSError *error = nil;
+    AVAudioPlayer *player = [[AVAudioPlayer alloc] initWithContentsOfURL:[NSURL fileURLWithPath:path] error:&error];
+    if (!player) return;
+    self.audioPlayer = player;
+    [player play];
+}
+
+- (void)storeBackgroundPath:(NSString *)urlPath kind:(NSString *)kind {
+    NSUserDefaults *defaults = NSUserDefaults.standardUserDefaults;
+    if (urlPath.length == 0) {
+        [defaults removeObjectForKey:@"xy_background_path"];
+        [defaults removeObjectForKey:@"xy_background_kind"];
+    } else {
+        [defaults setObject:urlPath forKey:@"xy_background_path"];
+        [defaults setObject:kind.length ? kind : @"img" forKey:@"xy_background_kind"];
+    }
+}
+
+- (void)pickBackgroundOfKind:(NSString *)kind {
+    dispatch_async(dispatch_get_main_queue(), ^{
+        UIViewController *presenter = [self topPresenter];
+        if (!presenter) return;
+        self.pendingBackgroundKind = kind.length ? kind : @"img";
+        UIDocumentPickerViewController *picker = [[UIDocumentPickerViewController alloc] initForOpeningContentTypes:@[UTTypeImage, UTTypeMovie] asCopy:YES];
+        picker.delegate = self;
+        picker.allowsMultipleSelection = NO;
+        [presenter presentViewController:picker animated:YES completion:nil];
+    });
+}
+
+- (void)documentPicker:(UIDocumentPickerViewController *)controller didPickDocumentsAtURLs:(NSArray<NSURL *> *)urls {
+    NSURL *source = urls.firstObject;
+    if (!source) return;
+    NSString *targetDir = [XYCLDocsPath() stringByAppendingPathComponent:@"xyweb"];
+    [[NSFileManager defaultManager] createDirectoryAtPath:targetDir withIntermediateDirectories:YES attributes:nil error:nil];
+    NSString *extension = source.pathExtension.length ? source.pathExtension.lowercaseString : @"jpg";
+    NSString *targetPath = [targetDir stringByAppendingPathComponent:[NSString stringWithFormat:@"background.%@", extension]];
+    NSFileManager *fm = [NSFileManager defaultManager];
+    [fm removeItemAtPath:targetPath error:nil];
+    NSError *error = nil;
+    if (![fm copyItemAtPath:source.path toPath:targetPath error:&error]) {
+        [self alertTitle:@"选择背景失败" message:error.localizedDescription ?: @"无法复制背景文件"];
+        return;
+    }
+    NSString *kind = self.pendingBackgroundKind.length ? self.pendingBackgroundKind : @"img";
+    NSString *urlPath = [[NSURL fileURLWithPath:targetPath] absoluteString] ?: @"";
+    [self storeBackgroundPath:urlPath kind:kind];
+    NSString *js = [NSString stringWithFormat:@"window.onBackgroundPicked && window.onBackgroundPicked(%@, %@);", XYCLJSArg(kind), XYCLJSArg(urlPath)];
+    dispatch_async(dispatch_get_main_queue(), ^{ [self.controller evalJS:js]; });
+}
+
+#pragma mark - Dispatch
+
+- (id)call:(NSString *)method args:(NSArray *)args {
+    if (![method isKindOfClass:NSString.class]) return nil;
+    NSArray *arguments = [args isKindOfClass:NSArray.class] ? args : @[];
+    NSUserDefaults *defaults = NSUserDefaults.standardUserDefaults;
+    NCLRStore *store = [NCLRStore shared];
+
+    if ([method isEqualToString:@"__storage_load"]) {
+        NSDictionary *storage = [defaults dictionaryForKey:@"XYCLWebStorage"];
+        return [storage isKindOfClass:NSDictionary.class] ? storage : @{};
+    }
+    if ([method isEqualToString:@"__storage_set"]) {
+        NSString *key = XYCLStringArg(arguments, 0);
+        NSString *value = XYCLStringArg(arguments, 1);
+        if (key.length) {
+            NSMutableDictionary *storage = [[defaults dictionaryForKey:@"XYCLWebStorage"] mutableCopy] ?: [NSMutableDictionary dictionary];
+            storage[key] = value;
+            [defaults setObject:storage forKey:@"XYCLWebStorage"];
+        }
+        return @YES;
+    }
+    if ([method isEqualToString:@"__storage_del"]) {
+        NSString *key = XYCLStringArg(arguments, 0);
+        if (key.length) {
+            NSMutableDictionary *storage = [[defaults dictionaryForKey:@"XYCLWebStorage"] mutableCopy] ?: [NSMutableDictionary dictionary];
+            [storage removeObjectForKey:key];
+            [defaults setObject:storage forKey:@"XYCLWebStorage"];
+        }
+        return @YES;
+    }
+    if ([method isEqualToString:@"__storage_clear"]) {
+        [defaults removeObjectForKey:@"XYCLWebStorage"];
+        return @YES;
+    }
+
+    if ([method isEqualToString:@"listAccounts"]) return [self accountsJSON];
+    if ([method isEqualToString:@"createAccount"]) return [self createAccountNamed:XYCLStringArg(arguments, 0)];
+    if ([method isEqualToString:@"selectAccount"]) return [self selectAccountNamed:XYCLStringArg(arguments, 0)];
+    if ([method isEqualToString:@"deleteAccount"]) return [self deleteAccountNamed:XYCLStringArg(arguments, 0)];
+    if ([method isEqualToString:@"microsoftLogin"]) {
+        dispatch_async(dispatch_get_main_queue(), ^{
+            NSString *clientId = store.clientId.length ? store.clientId : kNCLRDefaultClientID;
+            __weak XYCLBridge *weakSelf = self;
+            [[NCLRAuth shared] startWithBrowserClientId:clientId presenter:self.controller completion:^(NSString *token, NSString *name, NSString *error) {
+                XYCLBridge *strongSelf = weakSelf;
+                if (!strongSelf) return;
+                dispatch_async(dispatch_get_main_queue(), ^{
+                    if (error.length) [strongSelf alertTitle:@"登录失败" message:error];
+                    else [strongSelf.controller evalJS:@"if (window.loadAccount) loadAccount();"];
+                });
+            }];
+        });
+        return nil;
+    }
+
+    if ([method isEqualToString:@"getInstalledVersions"]) return [self installedVersionsJSON];
+    if ([method isEqualToString:@"setCurrentVersion"]) return [self selectVersionNamed:XYCLStringArg(arguments, 0)];
+    if ([method isEqualToString:@"deleteVersion"]) return [self deleteVersionNamed:XYCLStringArg(arguments, 0)];
+
+    if ([method isEqualToString:@"listMods"]) return [self modsJSON];
+    if ([method isEqualToString:@"getModsDir"]) return store.modsDirectory ?: @"";
+    if ([method isEqualToString:@"setModEnabled"]) {
+        [store reloadMods];
+        NCLRMod *mod = [self modNamed:XYCLStringArg(arguments, 0)];
+        if (!mod) return @NO;
+        [store setMod:mod enabled:XYCLBoolArg(arguments, 1)];
+        return @YES;
+    }
+    if ([method isEqualToString:@"deleteMod"]) {
+        [store reloadMods];
+        NCLRMod *mod = [self modNamed:XYCLStringArg(arguments, 0)];
+        if (!mod) return @NO;
+        [store deleteMod:mod];
+        return @YES;
+    }
+    if ([method isEqualToString:@"importModPath"]) {
+        NSString *path = XYCLResolvedPath(XYCLStringArg(arguments, 0));
+        NSString *error = nil;
+        BOOL ok = [store importModAtURL:[NSURL fileURLWithPath:path] error:&error];
+        if (ok) return @YES;
+        return @{@"ok": @NO, @"err": error ?: @"导入失败"};
+    }
+    if ([method isEqualToString:@"importMod"]) return @YES;
+    if ([method isEqualToString:@"getModGameVersion"]) return @"26.3";
+    if ([method isEqualToString:@"isLoaderInstalling"]) return @NO;
+    if ([method isEqualToString:@"getModVersions"]) {
+        id seq = XYCLArg(arguments, 2);
+        NSString *loader = XYCLStringArg(arguments, 1);
+        NSString *js = [NSString stringWithFormat:@"window.onModVersions && window.onModVersions(%@, %@, []);", XYCLJSArg(seq ?: @0), XYCLJSArg(loader)];
+        dispatch_async(dispatch_get_main_queue(), ^{ [self.controller evalJS:js]; });
+        return nil;
+    }
+    if ([method isEqualToString:@"getModDeps"]) {
+        id seq = XYCLArg(arguments, 3);
+        NSString *js = [NSString stringWithFormat:@"window.onModDeps && window.onModDeps(%@, []);", XYCLJSArg(seq ?: @0)];
+        dispatch_async(dispatch_get_main_queue(), ^{ [self.controller evalJS:js]; });
+        return nil;
+    }
+    if ([method isEqualToString:@"getLoaderVersions"]) {
+        id seq = XYCLArg(arguments, 2);
+        NSString *loader = XYCLStringArg(arguments, 1);
+        NSString *js = [NSString stringWithFormat:@"window.onLoaderVersions && window.onLoaderVersions(%@, %@, []);", XYCLJSArg(seq ?: @0), XYCLJSArg(loader)];
+        dispatch_async(dispatch_get_main_queue(), ^{ [self.controller evalJS:js]; });
+        return nil;
+    }
+    if ([method isEqualToString:@"searchMods"]) {
+        return XYCLJSONString(@{@"ok": @YES, @"items": @[], @"total": @0}) ?: @"{}";
+    }
+    if ([method isEqualToString:@"searchModsAsync"]) {
+        NSString *json = XYCLJSONString(@{@"ok": @YES, @"items": @[], @"total": @0, @"hasMore": @NO}) ?: @"{}";
+        NSString *js = [NSString stringWithFormat:@"window.onModSearchResult && window.onModSearchResult(%@);", XYCLJSArg(json)];
+        dispatch_async(dispatch_get_main_queue(), ^{ [self.controller evalJS:js]; });
+        return nil;
+    }
+    if ([method isEqualToString:@"cancelModCheck"] || [method isEqualToString:@"installLoader"] ||
+        [method isEqualToString:@"installModWith"] || [method isEqualToString:@"installModWithType"] ||
+        [method isEqualToString:@"installModFromModrinth"] || [method isEqualToString:@"requestAllFiles"] ||
+        [method isEqualToString:@"openControlsEditor"] || [method isEqualToString:@"resetControlLayout"] ||
+        [method isEqualToString:@"exportControls"] || [method isEqualToString:@"importControlPath"] ||
+        [method isEqualToString:@"stopRoom"] || [method isEqualToString:@"updateDownload"]) {
+        return nil;
+    }
+    if ([method isEqualToString:@"checkModConflicts"]) {
+        return XYCLJSONString(@{@"ok": @YES, @"conflicts": @[], @"missing": @[], @"cancelled": @NO}) ?: @"{}";
+    }
+
+    if ([method isEqualToString:@"launchGame"]) return [self launchGame];
+
+    if ([method isEqualToString:@"getSettings"]) {
+        id isolateValue = [defaults objectForKey:@"versionIsolation"];
+        BOOL isolate = isolateValue ? [defaults boolForKey:@"versionIsolation"] : YES;
+        return XYCLJSONString(@{
+            @"jvmArgs": [defaults stringForKey:@"javaArgs"] ?: @"",
+            @"source": [defaults stringForKey:@"downloadSource"] ?: @"auto",
+            @"isolate": @(isolate),
+            @"lang": [defaults stringForKey:@"langMode"] ?: @"auto",
+            @"dark": [defaults stringForKey:@"darkMode"] ?: @"auto"
+        }) ?: @"{}";
+    }
+    if ([method isEqualToString:@"setJvmArgs"]) {
+        [defaults setObject:XYCLStringArg(arguments, 0) forKey:@"javaArgs"];
+        return nil;
+    }
+    if ([method isEqualToString:@"setSource"]) {
+        [defaults setObject:XYCLStringArg(arguments, 0) forKey:@"downloadSource"];
+        return nil;
+    }
+    if ([method isEqualToString:@"setLang"]) {
+        [defaults setObject:XYCLStringArg(arguments, 0) forKey:@"langMode"];
+        return nil;
+    }
+    if ([method isEqualToString:@"setDark"]) {
+        [defaults setObject:XYCLStringArg(arguments, 0) forKey:@"darkMode"];
+        return nil;
+    }
+    if ([method isEqualToString:@"setIsolate"]) {
+        [defaults setBool:XYCLBoolArg(arguments, 0) forKey:@"versionIsolation"];
+        return nil;
+    }
+    if ([method isEqualToString:@"setGameLanguage"]) {
+        [defaults setObject:XYCLStringArg(arguments, 0) forKey:@"xy_game_lang"];
+        return nil;
+    }
+    if ([method isEqualToString:@"getDownloadThreads"]) return @([defaults integerForKey:@"xy_download_threads"] > 0 ? [defaults integerForKey:@"xy_download_threads"] : 8);
+    if ([method isEqualToString:@"setDownloadThreads"]) {
+        NSInteger value = XYCLIntegerArg(arguments, 0);
+        if (value < 1) value = 1;
+        if (value > 32) value = 32;
+        [defaults setInteger:value forKey:@"xy_download_threads"];
+        return @(value);
+    }
+    if ([method isEqualToString:@"getRenderer"]) return [defaults stringForKey:@"renderer"] ?: @"horizon";
+    if ([method isEqualToString:@"setRenderer"]) {
+        [defaults setObject:XYCLStringArg(arguments, 0) forKey:@"renderer"];
+        return nil;
+    }
+    if ([method isEqualToString:@"getRendererOptions"]) {
+        return XYCLJSONString(@[@{@"id": @"horizon", @"name": @"Horizon 引擎"}]) ?: @"[]";
+    }
+    if ([method isEqualToString:@"getGpuDriver"]) return [defaults stringForKey:@"xy_gpu_driver"] ?: @"auto";
+    if ([method isEqualToString:@"setGpuDriver"]) {
+        [defaults setObject:XYCLStringArg(arguments, 0) forKey:@"xy_gpu_driver"];
+        return nil;
+    }
+    if ([method isEqualToString:@"getMemoryInfo"]) {
+        unsigned long long physical = NSProcessInfo.processInfo.physicalMemory;
+        long long totalMB = (long long)(physical / (1024ULL * 1024ULL));
+        id stored = [defaults objectForKey:kNCLRWasmMemoryMibKey];
+        NSInteger current = NCLRWasmMemoryMib();
+        return XYCLJSONString(@{
+            @"max": @4096, @"min": @512, @"current": @(current), @"total": @(totalMB),
+            @"free": @0, @"auto": @(!stored), @"recommended": @2048, @"default": @1024
+        }) ?: @"{}";
+    }
+    if ([method isEqualToString:@"setMemory"]) {
+        double value = XYCLDoubleArg(arguments, 0);
+        if (value <= 0) {
+            [defaults removeObjectForKey:kNCLRWasmMemoryMibKey];
+        } else {
+            [defaults setInteger:(NSInteger)value forKey:kNCLRWasmMemoryMibKey];
+        }
+        NCLRWriteWasmMemoryCap(NCLRWasmMemoryMib());
+        return nil;
+    }
+    if ([method isEqualToString:@"isDevModeUnlocked"]) return @([defaults boolForKey:@"xy_dev_mode"]);
+    if ([method isEqualToString:@"unlockDevMode"]) {
+        [defaults setBool:YES forKey:@"xy_dev_mode"];
+        return @YES;
+    }
+    if ([method isEqualToString:@"lockDevMode"]) {
+        [defaults setBool:NO forKey:@"xy_dev_mode"];
+        return @YES;
+    }
+    if ([method isEqualToString:@"getAppVersion"]) {
+        NSString *version = [NSBundle.mainBundle objectForInfoDictionaryKey:@"CFBundleShortVersionString"];
+        return version.length ? version : @"2.0.2";
+    }
+    if ([method isEqualToString:@"getSystemLang"]) {
+        NSString *language = NSLocale.preferredLanguages.firstObject ?: @"";
+        return [language hasPrefix:@"zh"] ? @"zh" : @"en";
+    }
+    if ([method isEqualToString:@"isSystemDark"]) {
+        return @(self.controller.traitCollection.userInterfaceStyle == UIUserInterfaceStyleDark);
+    }
+
+    if ([method isEqualToString:@"listDir"]) return [self listDirectoryJSON:XYCLStringArg(arguments, 0) extension:@""];
+    if ([method isEqualToString:@"listDirExt"]) return [self listDirectoryJSON:XYCLStringArg(arguments, 0) extension:XYCLStringArg(arguments, 1)];
+    if ([method isEqualToString:@"listVersionDir"]) return [self listDirectoryJSON:XYCLStringArg(arguments, 0) extension:@""];
+    if ([method isEqualToString:@"fileExists"]) {
+        return @([[NSFileManager defaultManager] fileExistsAtPath:XYCLResolvedPath(XYCLStringArg(arguments, 0))]);
+    }
+    if ([method isEqualToString:@"fileSize"]) {
+        NSDictionary *attrs = [[NSFileManager defaultManager] attributesOfItemAtPath:XYCLResolvedPath(XYCLStringArg(arguments, 0)) error:nil];
+        return attrs ? @([attrs[NSFileSize] unsignedLongLongValue]) : @(-1);
+    }
+    if ([method isEqualToString:@"deleteFile"]) {
+        NSString *path = XYCLResolvedPath(XYCLStringArg(arguments, 0));
+        if (![path length] || [path isEqualToString:XYCLDocsPath()]) return @NO;
+        return @([[NSFileManager defaultManager] removeItemAtPath:path error:nil]);
+    }
+    if ([method isEqualToString:@"readFile"]) {
+        NSString *path = XYCLResolvedPath(XYCLStringArg(arguments, 0));
+        return [NSString stringWithContentsOfFile:path encoding:NSUTF8StringEncoding error:nil] ?: @"";
+    }
+    if ([method isEqualToString:@"saveFile"]) {
+        NSString *path = XYCLResolvedPath(XYCLStringArg(arguments, 0));
+        NSString *content = XYCLStringArg(arguments, 1);
+        NSError *error = nil;
+        [[NSFileManager defaultManager] createDirectoryAtPath:path.stringByDeletingLastPathComponent withIntermediateDirectories:YES attributes:nil error:&error];
+        if (error) return @NO;
+        return @([content writeToFile:path atomically:YES encoding:NSUTF8StringEncoding error:&error]);
+    }
+    if ([method isEqualToString:@"downloadFile"]) {
+        NSString *urlString = XYCLStringArg(arguments, 0);
+        NSString *filename = XYCLStringArg(arguments, 1);
+        dispatch_async(dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0), ^{
+            [self downloadFileURL:urlString filename:filename];
+        });
+        return nil;
+    }
+    if ([method isEqualToString:@"fetchText"]) return [self fetchTextSync:XYCLStringArg(arguments, 0)];
+
+    if ([method isEqualToString:@"listLogs"]) return XYCLJSONString([self logEntries]) ?: @"[]";
+    if ([method isEqualToString:@"readLog"]) {
+        NSString *path = XYCLResolvedPath(XYCLStringArg(arguments, 0));
+        return [NSString stringWithContentsOfFile:path encoding:NSUTF8StringEncoding error:nil] ?: @"";
+    }
+    if ([method isEqualToString:@"shareLog"]) {
+        [self shareLogPath:XYCLStringArg(arguments, 0)];
+        return nil;
+    }
+    if ([method isEqualToString:@"uiLog"]) {
+        [self uiLog:XYCLStringArg(arguments, 0)];
+        return nil;
+    }
+    if ([method isEqualToString:@"copyText"]) {
+        [UIPasteboard generalPasteboard].string = XYCLStringArg(arguments, 0);
+        return nil;
+    }
+    if ([method isEqualToString:@"openUrl"]) {
+        NSString *text = XYCLStringArg(arguments, 0);
+        NSURL *url = [NSURL URLWithString:text];
+        if (url) dispatch_async(dispatch_get_main_queue(), ^{ [UIApplication.sharedApplication openURL:url options:@{} completionHandler:nil]; });
+        return @YES;
+    }
+    if ([method isEqualToString:@"getLocalIp"]) return XYCLWifiAddress();
+    if ([method isEqualToString:@"playSoundFile"]) {
+        [self playSoundNamed:XYCLStringArg(arguments, 0)];
+        return nil;
+    }
+    if ([method isEqualToString:@"openSkinFolder"]) return @YES;
+
+    if ([method isEqualToString:@"getBackground"]) {
+        NSString *path = [defaults stringForKey:@"xy_background_path"] ?: @"";
+        if (path.length == 0) return @"{}";
+        NSString *kind = [defaults stringForKey:@"xy_background_kind"] ?: @"img";
+        return XYCLJSONString(@{@"path": path, @"kind": kind}) ?: @"{}";
+    }
+    if ([method isEqualToString:@"clearBackground"]) {
+        [self storeBackgroundPath:@"" kind:@""];
+        return nil;
+    }
+    if ([method isEqualToString:@"useBuiltinBackground"]) {
+        NSString *name = XYCLStringArg(arguments, 0);
+        if (name.length == 0) return nil;
+        NSString *path = [XYCLDocsPath() stringByAppendingPathComponent:[NSString stringWithFormat:@"xyweb/bg/%@", name.lastPathComponent]];
+        if (![[NSFileManager defaultManager] fileExistsAtPath:path]) return nil;
+        NSString *kind = ([name.pathExtension.lowercaseString isEqualToString:@"mp4"] || [name.pathExtension.lowercaseString isEqualToString:@"mov"]) ? @"video" : @"img";
+        NSString *urlPath = [[NSURL fileURLWithPath:path] absoluteString] ?: @"";
+        [self storeBackgroundPath:urlPath kind:kind];
+        NSString *js = [NSString stringWithFormat:@"window.onBackgroundPicked && window.onBackgroundPicked(%@, %@);", XYCLJSArg(kind), XYCLJSArg(urlPath)];
+        dispatch_async(dispatch_get_main_queue(), ^{ [self.controller evalJS:js]; });
+        return nil;
+    }
+    if ([method isEqualToString:@"pickBackground"]) {
+        [self pickBackgroundOfKind:XYCLStringArg(arguments, 0)];
+        return nil;
+    }
+
+    if ([method isEqualToString:@"roomStatus"]) {
+        return XYCLJSONString(@{@"lan": @"", @"wan": @""}) ?: @"{}";
+    }
+    if ([method isEqualToString:@"joinRoom"]) {
+        NSString *address = XYCLStringArg(arguments, 0);
+        if (address.length) [defaults setObject:address forKey:@"xycl.joinAddress"];
+        return nil;
+    }
+    if ([method isEqualToString:@"startRoom"]) {
+        NSString *json = XYCLJSONString(@{@"ok": @NO, @"msg": @"iOS 暂不支持开房"}) ?: @"{}";
+        NSString *js = [NSString stringWithFormat:@"window.onRoomResult && window.onRoomResult(%@);", XYCLJSArg(json)];
+        dispatch_async(dispatch_get_main_queue(), ^{ [self.controller evalJS:js]; });
+        return nil;
+    }
+    if ([method isEqualToString:@"testPort"]) {
+        NSString *host = XYCLStringArg(arguments, 0);
+        NSInteger port = XYCLIntegerArg(arguments, 1);
+        NSString *js = [NSString stringWithFormat:@"window.onPortTest && window.onPortTest(%@, %ld, false, 'iOS 暂不支持端口检测');", XYCLJSArg(host), (long)port];
+        dispatch_async(dispatch_get_main_queue(), ^{ [self.controller evalJS:js]; });
+        return nil;
+    }
+    if ([method isEqualToString:@"hasAllFiles"]) return @YES;
+
+    if ([method isEqualToString:@"consumeStartupFailure"] || [method isEqualToString:@"consumeAbnormalExit"] ||
+        [method isEqualToString:@"readExitTrace"]) {
+        return @"";
+    }
+    return nil;
+}
+
+- (void)handleAsyncMessage:(NSDictionary *)body {
+    if (![body isKindOfClass:NSDictionary.class]) return;
+    NSString *method = body[@"m"];
+    NSArray *args = [body[@"a"] isKindOfClass:NSArray.class] ? body[@"a"] : @[];
+    if (![method isKindOfClass:NSString.class]) return;
+    if ([method isEqualToString:@"__fetchAsync"]) {
+        NSString *urlString = XYCLStringArg(args, 0);
+        id requestId = XYCLArg(args, 1);
+        [self fetchAsyncURL:urlString requestId:requestId];
+        return;
+    }
+    if ([method isEqualToString:@"__storage_set"]) {
+        [self call:@"__storage_set" args:args];
+        return;
+    }
+    if ([method isEqualToString:@"__storage_del"]) {
+        [self call:@"__storage_del" args:args];
+        return;
+    }
+    if ([method isEqualToString:@"__storage_clear"]) {
+        [self call:@"__storage_clear" args:args];
+        return;
+    }
+    [self call:method args:args];
+}
+
+@end
