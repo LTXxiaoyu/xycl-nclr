@@ -72,6 +72,7 @@ nclr_compile_ios_sources "$MAIN_SOURCE" "$OUT/Objects"
 "${IOS_LINKER[@]}" \
     -Xlinker -stack_size -Xlinker 0xA000000 \
     -Xlinker -rpath -Xlinker @executable_path/Frameworks \
+    -Xlinker -rpath -Xlinker /usr/lib/swift \
     -framework UIKit \
     -framework Foundation \
     -framework CoreFoundation \
