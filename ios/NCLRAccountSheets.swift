@@ -481,15 +481,7 @@ private struct AccountSheetContent: View {
             ToolbarItem(placement: .cancellationAction) {
                 if isRoot {
                     Group {
-#if __IPHONE_OS_VERSION_MAX_ALLOWED >= 260000
-                        if #available(iOS 26, *) {
-                            Button(role: .close) { send("close", [:]) }
-                        } else {
-                            Button("关闭", role: .cancel) { send("close", [:]) }
-                        }
-#else
                         Button("关闭", role: .cancel) { send("close", [:]) }
-#endif
                     }
                     .accessibilityIdentifier("nclr.account.sheet.close")
                     .disabled(model.busy)
@@ -498,15 +490,7 @@ private struct AccountSheetContent: View {
             ToolbarItem(placement: .confirmationAction) {
                 if let confirmation {
                     Group {
-#if __IPHONE_OS_VERSION_MAX_ALLOWED >= 260000
-                        if #available(iOS 26, *) {
-                            Button(confirmation.title, role: .confirm, action: confirmation.action)
-                        } else {
-                            Button(confirmation.title, action: confirmation.action)
-                        }
-#else
                         Button(confirmation.title, action: confirmation.action)
-#endif
                     }
                     .tint(palette.accent)
                     .disabled(model.busy)

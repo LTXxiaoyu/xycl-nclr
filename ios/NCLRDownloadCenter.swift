@@ -2018,15 +2018,7 @@ private struct NCLRDownloadCenterView: View {
     }
 
     @ViewBuilder private var browser: some View {
-#if __IPHONE_OS_VERSION_MAX_ALLOWED >= 270100
-        if #available(iOS 27.1, *) {
-            resourceBrowser.toolbarVerticalBehavior(.disabled)
-        } else {
-            resourceBrowser
-        }
-#else
         resourceBrowser
-#endif
     }
 
     private var searchPlacement: SearchFieldPlacement {
@@ -2048,15 +2040,7 @@ private struct NCLRDownloadCenterView: View {
                     .font(.headline)
                     .accessibilityAddTraits(.isHeader)
             }
-#if __IPHONE_OS_VERSION_MAX_ALLOWED >= 260000
-            if #available(iOS 26, *) {
-                title.sharedBackgroundVisibility(.hidden)
-            } else {
-                title
-            }
-#else
             title
-#endif
             ToolbarItem(placement: .principal) {
                 Picker("资源类型", selection: Binding(get: { model.kind }, set: model.selectKind)) {
                     ForEach(NCLRResourceKind.allCases) { kind in
@@ -2079,11 +2063,6 @@ private struct NCLRDownloadCenterView: View {
                     }
                 }
             }
-#if __IPHONE_OS_VERSION_MAX_ALLOWED >= 260000
-            if #available(iOS 26, *) {
-                DefaultToolbarItem(kind: .search, placement: .bottomBar)
-            }
-#endif
         }
     }
 
