@@ -48,13 +48,40 @@ jobs:
           if 'use std::sync::atomic::AtomicU32;' not in t:
               p.write_text(t + '\nuse std::sync::atomic::AtomicU32;\n')
           PY
-      - uses: Swatinem/rust-cache@v2
+      - name: Compute Rust build cache key
+        id: rustcachekey
+        env:
+          HORIZON_DIR: ${{ runner.temp }}/horizon
+        run: |
+          set -euo pipefail
+          python3 - <<'PY' >> "$GITHUB_OUTPUT"
+          import hashlib, os, pathlib
+          root = pathlib.Path(os.environ["GITHUB_WORKSPACE"])
+          horizon = pathlib.Path(os.environ["HORIZON_DIR"])
+          h = hashlib.sha256()
+          entries = []
+          for rel in ("port", "assets", "patches", "vendor"):
+              d = root / rel
+              if d.is_dir():
+                  entries += [p for p in d.rglob("*") if p.is_file()]
+          entries += [
+              root / "scripts/prepare-horizon.sh",
+              root / "scripts/apply-nclrf.py",
+              horizon / "Cargo.lock",
+              horizon / "tools/ci/rust-version",
+          ]
+          for p in sorted(entries):
+              name = str(p.relative_to(root)) if root in p.parents else p.name
+              h.update(name.encode())
+              h.update(p.read_bytes())
+          print("hash=" + h.hexdigest()[:24])
+          PY
+      - name: Restore full Rust target cache
+        id: rawtarget
+        uses: actions/cache/restore@v4
         with:
-          workspaces: "${{ runner.temp }}/horizon -> target"
-          key: xycl-nclr4
-          cache-on-failure: true
-          cache-workspace-crates: true
-          cache-all-crates: true
+          path: ${{ runner.temp }}/horizon/target
+          key: raw-target-v1-${{ runner.os }}-${{ steps.rustcachekey.outputs.hash }}
       - name: Normalize Horizon source timestamps
         env:
           HORIZON_DIR: ${{ runner.temp }}/horizon
@@ -63,7 +90,26 @@ jobs:
           # Cargo hashes path-package file mtimes into its fingerprints. Each job
           # extracts the archive at a new time, so pin the sources to a fixed date
           # or every restored target artifact is treated as stale.
-          find "$HORIZON_DIR" -path "$HORIZON_DIR/target" -prune -o -type f -exec touch -t 202401010000 {} +
+          python3 - "$HORIZON_DIR" <<'PY'
+          import os, pathlib, sys
+          root = pathlib.Path(sys.argv[1])
+          target = (root / "target").resolve()
+          ts = 1704067200  # 2024-01-01T00:00:00Z
+          for dirpath, dirnames, filenames in os.walk(root):
+              p = pathlib.Path(dirpath).resolve()
+              if p == target:
+                  dirnames[:] = []
+                  continue
+              for name in filenames:
+                  try:
+                      os.utime(p / name, (ts, ts))
+                  except OSError:
+                      pass
+              try:
+                  os.utime(p, (ts, ts))
+              except OSError:
+                  pass
+          PY
       - name: Refresh cached artifact timestamps
         env:
           HORIZON_DIR: ${{ runner.temp }}/horizon
@@ -71,6 +117,7 @@ jobs:
           set -euo pipefail
           if [ -d "$HORIZON_DIR/target" ]; then
             find "$HORIZON_DIR/target" -type f -exec touch -t 202406010000 {} +
+            find "$HORIZON_DIR/target" -type d -exec touch -t 202406010000 {} +
           fi
       - name: Build iOS static library
         env:
@@ -80,6 +127,12 @@ jobs:
           cd "$HORIZON_DIR"
           IPHONEOS_DEPLOYMENT_TARGET=15.0 cargo build -p horizon-ios --target aarch64-apple-ios --profile fast
           cargo build -p cargo-horizon-mod --profile fast
+      - name: Save full Rust target cache
+        if: steps.rawtarget.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ runner.temp }}/horizon/target
+          key: raw-target-v1-${{ runner.os }}-${{ steps.rustcachekey.outputs.hash }}
       - name: Generate host WASM standard library
         env:
           HORIZON_DIR: ${{ runner.temp }}/horizon
