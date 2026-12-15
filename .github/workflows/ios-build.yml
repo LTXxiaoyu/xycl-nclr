@@ -63,7 +63,7 @@ jobs:
         run: |
           set -euo pipefail
           if [ -d "$HORIZON_DIR/target" ]; then
-            find "$HORIZON_DIR/target" -type f -exec touch -t 203001010000 {} +
+            find "$HORIZON_DIR/target" -type f -exec touch -t 202406010000 {} +
           fi
       - name: Build iOS static library
         env:
