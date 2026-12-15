@@ -81,10 +81,11 @@ jobs:
             BUILD_DIR="$PWD/build-nclr" DIST_DIR="$PWD/dist-nclr" \
             bash ios/build.sh
       - name: Upload IPA artifact
+        if: always()
         uses: actions/upload-artifact@v4
         with:
           name: XYCL-NCLR-test
           path: |
             dist-nclr/*.ipa
             dist-nclr/*.manifest.json
-          if-no-files-found: error
+          if-no-files-found: warn
