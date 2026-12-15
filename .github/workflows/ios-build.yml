@@ -129,6 +129,7 @@ jobs:
           cargo build -p cargo-horizon-mod --profile fast
       - name: Save full Rust target cache
         if: steps.rawtarget.outputs.cache-hit != 'true'
+        continue-on-error: true
         uses: actions/cache/save@v4
         with:
           path: ${{ runner.temp }}/horizon/target
