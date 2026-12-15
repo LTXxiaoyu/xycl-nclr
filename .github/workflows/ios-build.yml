@@ -12,12 +12,19 @@ jobs:
   build:
     runs-on: macos-15-intel
     timeout-minutes: 180
+    env:
+      RUSTUP_HOME: /Users/runner/.rustup
+      CARGO_HOME: /Users/runner/.cargo
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
         with:
           toolchain: 1.100.0
           targets: aarch64-apple-ios, wasm32-unknown-unknown
+      - name: Install Rust 1.99.1 WASM standard library toolchain
+        run: |
+          set -euxo pipefail
+          rustup toolchain install 1.99.1 --profile minimal --target wasm32-unknown-unknown --component rust-src
       - name: Prepare Horizon
         env:
           HORIZON_DIR: ${{ runner.temp }}/horizon
@@ -73,10 +80,6 @@ jobs:
           cd "$HORIZON_DIR"
           IPHONEOS_DEPLOYMENT_TARGET=15.0 cargo build -p horizon-ios --target aarch64-apple-ios --profile fast
           cargo build -p cargo-horizon-mod --profile fast
-      - name: Install Rust 1.99.1 WASM standard library toolchain
-        run: |
-          set -euxo pipefail
-          rustup toolchain install 1.99.1 --profile minimal --target wasm32-unknown-unknown --component rust-src
       - name: Generate host WASM standard library
         env:
           HORIZON_DIR: ${{ runner.temp }}/horizon
