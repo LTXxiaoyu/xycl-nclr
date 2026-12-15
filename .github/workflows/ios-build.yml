@@ -44,15 +44,26 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: "${{ runner.temp }}/horizon -> target"
-          key: xycl-nclr2
+          key: xycl-nclr4
           cache-on-failure: true
+          cache-workspace-crates: true
+          cache-all-crates: true
+      - name: Normalize Horizon source timestamps
+        env:
+          HORIZON_DIR: ${{ runner.temp }}/horizon
+        run: |
+          set -euo pipefail
+          # Cargo hashes path-package file mtimes into its fingerprints. Each job
+          # extracts the archive at a new time, so pin the sources to a fixed date
+          # or every restored target artifact is treated as stale.
+          find "$HORIZON_DIR" -path "$HORIZON_DIR/target" -prune -o -type f -exec touch -t 202401010000 {} +
       - name: Refresh cached artifact timestamps
         env:
           HORIZON_DIR: ${{ runner.temp }}/horizon
         run: |
           set -euo pipefail
           if [ -d "$HORIZON_DIR/target" ]; then
-            find "$HORIZON_DIR/target" -type f -exec touch {} +
+            find "$HORIZON_DIR/target" -type f -exec touch -t 203001010000 {} +
           fi
       - name: Build iOS static library
         env:
@@ -62,6 +73,43 @@ jobs:
           cd "$HORIZON_DIR"
           IPHONEOS_DEPLOYMENT_TARGET=15.0 cargo build -p horizon-ios --target aarch64-apple-ios --profile fast
           cargo build -p cargo-horizon-mod --profile fast
+      - name: Generate host WASM standard library
+        env:
+          HORIZON_DIR: ${{ runner.temp }}/horizon
+        run: |
+          set -euxo pipefail
+          export RUSTUP_HOME="$GITHUB_WORKSPACE/.local/rustup"
+          export PATH="$HOME/.cargo/bin:$PATH"
+          mkdir -p "$RUSTUP_HOME"
+          cd "$HORIZON_DIR"
+          OUT="$GITHUB_WORKSPACE/ios/wasm-std/horizon-wasm-std-1.99.1-x86_64.wasm"
+          "$HORIZON_DIR/target/fast/cargo-horizon-mod" horizon-mod wasm-std "$OUT"
+          python3 - "$OUT" "$GITHUB_WORKSPACE/ios/wasm-std/manifest.json" <<'PY'
+          import json, subprocess, sys
+          out, manifest_path = sys.argv[1], sys.argv[2]
+          manifest = json.load(open(manifest_path))
+          template = next(m for m in manifest['members'] if m['file'] == 'horizon-wasm-std-1.99.1.wasm')
+          verbose = subprocess.check_output(['rustc', '+1.99.1', '-vV'], text=True).strip()
+          fields = dict(line.split(': ', 1) for line in verbose.splitlines() if ': ' in line)
+          member = {
+              'file': 'horizon-wasm-std-1.99.1-x86_64.wasm',
+              'sha256': __import__('hashlib').sha256(open(out, 'rb').read()).hexdigest(),
+              'bytes': __import__('os').path.getsize(out),
+              'rustc': {
+                  'verbose': verbose,
+                  'release': fields.get('release'),
+                  'commit': fields.get('commit-hash'),
+              },
+              'sdk': template['sdk'],
+              'build_policy': template['build_policy'],
+              'provenance': 'generated in GitHub Actions on ' + fields.get('host', 'unknown') + ' with cargo-horizon-mod horizon-mod wasm-std to match the host-built wasm_smoke package',
+          }
+          manifest['members'] = [m for m in manifest['members'] if m['file'] != member['file']] + [member]
+          with open(manifest_path, 'w') as f:
+              json.dump(manifest, f, indent=2)
+              f.write('\n')
+          print('registered', member['file'], member['sha256'])
+          PY
       - name: Package NCLR
         env:
           HORIZON_DIR: ${{ runner.temp }}/horizon
@@ -89,3 +137,10 @@ jobs:
             dist-nclr/*.ipa
             dist-nclr/*.manifest.json
           if-no-files-found: warn
+      - name: Upload generated WASM std
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: wasm-std-${{ runner.arch }}
+          path: ios/wasm-std/horizon-wasm-std-1.99.1-x86_64.wasm
+          if-no-files-found: ignore
