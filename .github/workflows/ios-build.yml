@@ -22,6 +22,7 @@ jobs:
         with:
           workspaces: "${{ runner.temp }}/horizon -> target"
           key: xycl-nclr
+          cache-on-failure: true
       - name: Prepare Horizon
         env:
           HORIZON_DIR: ${{ runner.temp }}/horizon

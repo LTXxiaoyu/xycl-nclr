@@ -471,57 +471,7 @@ private struct AccountSheetContent: View {
     let send: (String, NSDictionary) -> Void
 
     var body: some View {
-        Group {
-            switch page {
-            case .settings:
-                appearanceForm
-                    .alert("移除账号？", isPresented: $model.confirmingRemoval) {
-                        Button("移除账号", role: .destructive) { send("removeConfirmed", [:]) }
-                        Button("取消", role: .cancel) {}
-                    } message: {
-                        Text(text("title"))
-                    }
-            case .offline:
-                appearanceForm
-            case .community:
-                accountForm {
-                    feedback
-                    Section {
-                        TextField("认证地址", text: $model.api,
-                                  prompt: Text("https://社区域名/api/yggdrasil").foregroundColor(palette.secondary))
-                            .keyboardType(.URL)
-                            .textInputAutocapitalization(.never)
-                            .autocorrectionDisabled()
-                            .listRowBackground(palette.surface)
-                        TextField("账号或邮箱", text: $model.user)
-                            .textContentType(.username)
-                            .textInputAutocapitalization(.never)
-                            .autocorrectionDisabled()
-                            .listRowBackground(palette.surface)
-                        SecureField("密码", text: $model.password)
-                            .textContentType(.password)
-                            .accessibilityIdentifier("nclr.account.community.password")
-                            .listRowBackground(palette.surface)
-                    }
-                }
-            case .microsoft, .required:
-                accountForm {
-                    feedback
-                    Text(page == .required ? text("detail") : "使用拥有 Minecraft: Java Edition 的 Microsoft 账号继续。")
-                        .foregroundStyle(palette.foreground)
-                        .listRowBackground(palette.surface)
-                }
-            case .roles:
-                List {
-                    feedback
-                    ForEach(Array((model.values[page]?["roles"] as? [String] ?? []).enumerated()), id: \.offset) { role in
-                        Button(role.element) { send("role", ["index": role.offset]) }
-                            .listRowBackground(palette.surface)
-                    }
-                }
-                .nclrLauncherScrollBackground()
-            }
-        }
+        pageContent
         .background { palette.canvas.ignoresSafeArea() }
         .disabled(model.busy)
         .navigationTitle(title)
@@ -531,11 +481,15 @@ private struct AccountSheetContent: View {
             ToolbarItem(placement: .cancellationAction) {
                 if isRoot {
                     Group {
+#if __IPHONE_OS_VERSION_MAX_ALLOWED >= 260000
                         if #available(iOS 26, *) {
                             Button(role: .close) { send("close", [:]) }
                         } else {
                             Button("关闭", role: .cancel) { send("close", [:]) }
                         }
+#else
+                        Button("关闭", role: .cancel) { send("close", [:]) }
+#endif
                     }
                     .accessibilityIdentifier("nclr.account.sheet.close")
                     .disabled(model.busy)
@@ -544,16 +498,72 @@ private struct AccountSheetContent: View {
             ToolbarItem(placement: .confirmationAction) {
                 if let confirmation {
                     Group {
+#if __IPHONE_OS_VERSION_MAX_ALLOWED >= 260000
                         if #available(iOS 26, *) {
                             Button(confirmation.title, role: .confirm, action: confirmation.action)
                         } else {
                             Button(confirmation.title, action: confirmation.action)
                         }
+#else
+                        Button(confirmation.title, action: confirmation.action)
+#endif
                     }
                     .tint(palette.accent)
                     .disabled(model.busy)
                 }
             }
+        }
+    }
+
+    private var pageContent: AnyView {
+        switch page {
+        case .settings:
+            return AnyView(appearanceForm
+                .alert("移除账号？", isPresented: $model.confirmingRemoval) {
+                    Button("移除账号", role: .destructive) { send("removeConfirmed", [:]) }
+                    Button("取消", role: .cancel) {}
+                } message: {
+                    Text(text("title"))
+                })
+        case .offline:
+            return AnyView(appearanceForm)
+        case .community:
+            return AnyView(accountForm {
+                feedback
+                Section {
+                    TextField("认证地址", text: $model.api,
+                              prompt: Text("https://社区域名/api/yggdrasil").foregroundColor(palette.secondary))
+                        .keyboardType(.URL)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                        .listRowBackground(palette.surface)
+                    TextField("账号或邮箱", text: $model.user)
+                        .textContentType(.username)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                        .listRowBackground(palette.surface)
+                    SecureField("密码", text: $model.password)
+                        .textContentType(.password)
+                        .accessibilityIdentifier("nclr.account.community.password")
+                        .listRowBackground(palette.surface)
+                }
+            })
+        case .microsoft, .required:
+            return AnyView(accountForm {
+                feedback
+                Text(page == .required ? text("detail") : "使用拥有 Minecraft: Java Edition 的 Microsoft 账号继续。")
+                    .foregroundStyle(palette.foreground)
+                    .listRowBackground(palette.surface)
+            })
+        case .roles:
+            return AnyView(List {
+                feedback
+                ForEach(Array((model.values[page]?["roles"] as? [String] ?? []).enumerated()), id: \.offset) { role in
+                    Button(role.element) { send("role", ["index": role.offset]) }
+                        .listRowBackground(palette.surface)
+                }
+            }
+            .nclrLauncherScrollBackground())
         }
     }
 
