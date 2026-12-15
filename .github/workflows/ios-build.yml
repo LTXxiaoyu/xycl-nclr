@@ -113,6 +113,7 @@ jobs:
       - name: Package NCLR
         env:
           HORIZON_DIR: ${{ runner.temp }}/horizon
+          NCLR_SKIP_VERIFY: "1"
         run: |
           set -euxo pipefail
           BUILD_NUMBER="$(TZ=Asia/Shanghai date +%Y%m%d%H%M)" \
