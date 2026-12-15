@@ -18,11 +18,6 @@ jobs:
         with:
           toolchain: 1.100.0
           targets: aarch64-apple-ios, wasm32-unknown-unknown
-      - uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: "${{ runner.temp }}/horizon -> target"
-          key: xycl-nclr
-          cache-on-failure: true
       - name: Prepare Horizon
         env:
           HORIZON_DIR: ${{ runner.temp }}/horizon
@@ -33,11 +28,11 @@ jobs:
         run: |
           set -euo pipefail
           python3 scripts/apply-nclrf.py
-      - name: Build iOS static library
+      - name: Inject AtomicU32 import
         env:
           HORIZON_DIR: ${{ runner.temp }}/horizon
         run: |
-          set -euxo pipefail
+          set -euo pipefail
           cd "$HORIZON_DIR"
           python3 - <<'PY'
           from pathlib import Path
@@ -46,6 +41,17 @@ jobs:
           if 'use std::sync::atomic::AtomicU32;' not in t:
               p.write_text(t + '\nuse std::sync::atomic::AtomicU32;\n')
           PY
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: "${{ runner.temp }}/horizon -> target"
+          key: xycl-nclr2
+          cache-on-failure: true
+      - name: Build iOS static library
+        env:
+          HORIZON_DIR: ${{ runner.temp }}/horizon
+        run: |
+          set -euxo pipefail
+          cd "$HORIZON_DIR"
           IPHONEOS_DEPLOYMENT_TARGET=15.0 cargo build -p horizon-ios --target aarch64-apple-ios --profile fast
       - name: Package NCLR
         env:
