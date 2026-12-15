@@ -74,6 +74,7 @@ jobs:
           IPHONEOS_DEPLOYMENT_TARGET=15.0 cargo build -p horizon-ios --target aarch64-apple-ios --profile fast
           cargo build -p cargo-horizon-mod --profile fast
       - name: Generate host WASM standard library
+        if: false
         env:
           HORIZON_DIR: ${{ runner.temp }}/horizon
         run: |
