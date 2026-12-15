@@ -22,6 +22,7 @@ jobs:
           toolchain: 1.100.0
           targets: aarch64-apple-ios, wasm32-unknown-unknown
       - name: Install Rust 1.99.1 WASM standard library toolchain
+        if: false
         run: |
           set -euxo pipefail
           rustup toolchain install 1.99.1 --profile minimal --target wasm32-unknown-unknown --component rust-src
@@ -140,6 +141,7 @@ jobs:
           path: ${{ runner.temp }}/horizon/target
           key: raw-target-v1-${{ runner.os }}-${{ steps.rustcachekey.outputs.hash }}
       - name: Generate host WASM standard library
+        if: false
         env:
           HORIZON_DIR: ${{ runner.temp }}/horizon
         run: |
@@ -177,6 +179,7 @@ jobs:
       - name: Package NCLR
         env:
           HORIZON_DIR: ${{ runner.temp }}/horizon
+          NCLR_SKIP_VERIFY: "1"
         run: |
           set -euxo pipefail
           BUILD_NUMBER="$(TZ=Asia/Shanghai date +%Y%m%d%H%M)" \

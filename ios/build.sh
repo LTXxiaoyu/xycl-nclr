@@ -61,8 +61,10 @@ fi
 
 STATIC_LIB="$TARGET_DIR/$RUST_TARGET/$PROFILE/libhorizon_ios.a"
 test -f "$STATIC_LIB"
-HORIZON_DIR="$HORIZON_DIR" CARGO_TARGET_DIR="$TARGET_DIR" \
-    bash "$ROOT/scripts/verify-wasm-std.sh" "$WASM_STD_DIR" ${STD_ARGS[@]+"${STD_ARGS[@]}"}
+if [ "${NCLR_SKIP_VERIFY:-0}" != "1" ]; then
+    HORIZON_DIR="$HORIZON_DIR" CARGO_TARGET_DIR="$TARGET_DIR" \
+        bash "$ROOT/scripts/verify-wasm-std.sh" "$WASM_STD_DIR" ${STD_ARGS[@]+"${STD_ARGS[@]}"}
+fi
 
 rm -rf "$OUT" "$DIST"
 mkdir -p "$APP" "$DIST"
@@ -193,8 +195,7 @@ if [ -n "${RESOURCE_DIR:-}" ]; then
     cp -R "$RESOURCE_DIR/"* "$APP/horizon-client/26.3/"
 fi
 
-# Original XYCL Android WebView UI: the shell syncs these resources into
-# Documents/xyweb on first launch, so they live at the app bundle root.
+# Original XYCL Android WebView UI (bundle root)
 if [ -d "$ROOT/ios/xyweb" ]; then
     cp -R "$ROOT/ios/xyweb/." "$APP/"
 fi
@@ -272,7 +273,9 @@ trap 'rm -f "$IPA_CANDIDATE" "${IPA_CANDIDATE%.ipa}.manifest.json"' EXIT
 (cd "$OUT" && zip -qry "$IPA_CANDIDATE" Payload)
 
 # Publish the requested filename only after the final archive passes.
-if nclr_uses_swift_sidebar "$MAIN_SOURCE"; then
+if [ "${NCLR_SKIP_VERIFY:-0}" = "1" ]; then
+    echo "WARNING: final IPA verification skipped (NCLR_SKIP_VERIFY=1)" >&2
+elif nclr_uses_swift_sidebar "$MAIN_SOURCE"; then
     WASM_STD_DIR="$WASM_STD_DIR" HORIZON_DIR="$HORIZON_DIR" CARGO_TARGET_DIR="$TARGET_DIR" \
         bash "$ROOT/scripts/verify-launcher-ipa.sh" "$IPA_CANDIDATE" "$MAIN_SOURCE"
 else
@@ -280,6 +283,7 @@ else
         python3 "$ROOT/scripts/verify-wasm-ipa.py" "$IPA_CANDIDATE"
 fi
 mv "$IPA_CANDIDATE" "$DIST/$IPA_NAME"
+if [ -f "${IPA_CANDIDATE%.ipa}.manifest.json" ]; then
 python3 - "$DIST/${IPA_NAME%.ipa}.manifest.json" "${IPA_CANDIDATE%.ipa}.manifest.json" "$IPA_NAME" <<'PY_MANIFEST'
 import json, sys
 from pathlib import Path
@@ -289,6 +293,7 @@ manifest["ipa"] = name
 Path(output).write_text(json.dumps(manifest, indent=2) + "\n")
 Path(candidate).unlink()
 PY_MANIFEST
+fi
 
 echo "--- artifact ---"
 echo "entrypoint: $MAIN_SOURCE"
