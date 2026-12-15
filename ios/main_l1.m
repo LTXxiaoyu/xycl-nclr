@@ -9,6 +9,8 @@
 #import "NCLRResourceDownloader.h"
 #import "NCLRDownloadCenter.h"
 #import "NCLRModCommunity.h"
+#import "XYCLWebViewController.h"
+#import "XYCLBridge.h"
 #import <AVFoundation/AVFoundation.h>
 #import <CoreHaptics/CoreHaptics.h>
 #import <CoreMotion/CoreMotion.h>
@@ -11089,7 +11091,9 @@ static void NCLRWarmUpNetwork(void) {
     self.window = [[UIWindow alloc] initWithWindowScene:windowScene];
     self.window.overrideUserInterfaceStyle = NCLRThemeOverrideStyle();
     NCLRThemeResolveFromTraitCollection(self.window.traitCollection);
-    self.window.rootViewController = [[NCLRRootController alloc] init];
+    // XYCL launcher front-end: the original Android WebView UI (xyapp.html)
+    // bridged onto the NCLR Rust engine by XYCLBridge.
+    self.window.rootViewController = [[XYCLWebViewController alloc] init];
     self.window.windowLevel = UIWindowLevelNormal;
     [self.window makeKeyAndVisible];
     for (UIOpenURLContext *context in connectionOptions.URLContexts) {
@@ -11393,3 +11397,7 @@ int main(int argc, char *argv[]) {
                                  NSStringFromClass(NCLRAppDelegate.class));
     }
 }
+
+// Same compile unit so the bridge can reuse the launcher's engine helpers.
+#import "XYCLBridge.m"
+#import "XYCLWebViewController.m"
