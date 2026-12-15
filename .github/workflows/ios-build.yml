@@ -82,6 +82,12 @@ jobs:
         with:
           path: ${{ runner.temp }}/horizon/target
           key: raw-target-v1-${{ runner.os }}-${{ steps.rustcachekey.outputs.hash }}
+      - name: Restore WASM verifier cache
+        id: wasmverifier
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ runner.temp }}/horizon/target/fast/nclr-wasm-verify
+          key: wasm-verifier-v1-${{ runner.os }}-${{ steps.rustcachekey.outputs.hash }}
       - name: Normalize Horizon source timestamps
         env:
           HORIZON_DIR: ${{ runner.temp }}/horizon
@@ -177,6 +183,7 @@ jobs:
       - name: Package NCLR
         env:
           HORIZON_DIR: ${{ runner.temp }}/horizon
+          NCLR_USE_PREBUILT_WASM_VERIFIER: ${{ steps.wasmverifier.outputs.cache-hit == 'true' && '1' || '0' }}
         run: |
           set -euxo pipefail
           BUILD_NUMBER="$(TZ=Asia/Shanghai date +%Y%m%d%H%M)" \
@@ -192,6 +199,13 @@ jobs:
             WASM_STD_DIR="$PWD/ios/wasm-std" \
             BUILD_DIR="$PWD/build-nclr" DIST_DIR="$PWD/dist-nclr" \
             bash ios/build.sh
+      - name: Save WASM verifier cache
+        if: always() && steps.wasmverifier.outputs.cache-hit != 'true'
+        continue-on-error: true
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ runner.temp }}/horizon/target/fast/nclr-wasm-verify
+          key: wasm-verifier-v1-${{ runner.os }}-${{ steps.rustcachekey.outputs.hash }}
       - name: Upload IPA artifact
         if: always()
         uses: actions/upload-artifact@v4
