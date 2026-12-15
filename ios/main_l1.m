@@ -8681,10 +8681,6 @@ static BOOL NCLRIsKeyboardKey(NSString *picked) {
     position[sender == self.keyXSlider ? @"x" : @"y"] = @(sender.value);
     NCLRKeymap.shared.positions[self.selectedKey] = position;
     if (before) {
-        if (combination && keys.count > 1 && !keyboard) {
-            [NCLRKeymap.shared setCombination:keys forKey:selected];
-            [NCLRKeymap.shared setCanvasLabel:label forKey:selected];
-        }
         [self pushUndo:before];
         [NCLRKeymap.shared save];
     }
@@ -8743,12 +8739,12 @@ static BOOL NCLRIsKeyboardKey(NSString *picked) {
         button.accessibilityValue = hidden ? @"游戏中隐藏" : @"游戏中显示";
         button.layer.cornerRadius = move ? size / 2.0 : 8.0;
         UIView *knob = [button viewWithTag:991];
-        UILabel *caption = (UILabel *)[button viewWithTag:992];
+        UILabel *moveCaption = (UILabel *)[button viewWithTag:992];
         if (move) {
             CGFloat knobSize = MAX(18.0, size * 0.42);
             knob.frame = CGRectMake((size - knobSize) / 2.0, (size - knobSize) / 2.0 - 4.0, knobSize, knobSize);
             knob.layer.cornerRadius = knobSize / 2.0;
-            caption.frame = CGRectMake(0.0, size - 18.0, size, 14.0);
+            moveCaption.frame = CGRectMake(0.0, size - 18.0, size, 14.0);
         }
     }
     [self updateSelection];
@@ -9374,6 +9370,10 @@ static BOOL NCLRIsKeyboardKey(NSString *picked) {
         } else {
             [NCLRKeymap.shared addKey:keyId label:label];
         }
+        if (combination && keys.count > 1 && !keyboard) {
+            [NCLRKeymap.shared setCombination:keys forKey:selected];
+            [NCLRKeymap.shared setCanvasLabel:label forKey:selected];
+        }
         [self pushUndo:before];
         [NCLRKeymap.shared save];
         [self refreshPreviewButtons];
@@ -9668,7 +9668,7 @@ static BOOL NCLRIsKeyboardKey(NSString *picked) {
 - (void)virtualMouseChanged:(UISwitch *)sender {
     NCLRInputPreferences.shared.virtualMouse = sender.isOn;
     [NCLRInputPreferences.shared save];
-    NCLRApplyVirtualMouseMode();
+    [NCLRVirtualMouse.shared refresh];
 }
 
 - (void)accelerationSensitivityChanged:(UISlider *)sender {
