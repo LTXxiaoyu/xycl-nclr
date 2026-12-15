@@ -1716,7 +1716,7 @@ index 78cfdee..b20da24 100644
  use horizon_mod_package::selection::{Argument, LaunchArguments};
 +use std::path::PathBuf;
 +#[cfg(target_os = "ios")]
-+use std::sync::atomic::{AtomicBool, Ordering};
++use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
  pub(crate) mod dedicated_arguments;
  pub(crate) mod runtime_environment;
  
