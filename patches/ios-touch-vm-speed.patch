@@ -25,7 +25,7 @@ index 4eda30d..b4c5ef9 100644
 +}
 +
 +#[cfg(target_os = "ios")]
-+static IOS_VIRTUAL_MOUSE_SPEED: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
++static IOS_VIRTUAL_MOUSE_SPEED: AtomicU32 = AtomicU32::new(0);
 +
 +/// The shell's virtual mouse speed, so the panel can show the real value.
 +#[cfg(target_os = "ios")]

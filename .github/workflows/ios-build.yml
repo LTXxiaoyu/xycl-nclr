@@ -38,6 +38,13 @@ jobs:
         run: |
           set -euxo pipefail
           cd "$HORIZON_DIR"
+          python3 - <<'PY'
+          from pathlib import Path
+          p = Path('crates/horizon-client/src/entry.rs')
+          t = p.read_text()
+          if 'use std::sync::atomic::AtomicU32;' not in t:
+              p.write_text(t + '\nuse std::sync::atomic::AtomicU32;\n')
+          PY
           IPHONEOS_DEPLOYMENT_TARGET=15.0 cargo build -p horizon-ios --target aarch64-apple-ios --profile fast
       - name: Package NCLR
         env:
