@@ -46,6 +46,14 @@ jobs:
           workspaces: "${{ runner.temp }}/horizon -> target"
           key: xycl-nclr2
           cache-on-failure: true
+      - name: Refresh cached artifact timestamps
+        env:
+          HORIZON_DIR: ${{ runner.temp }}/horizon
+        run: |
+          set -euo pipefail
+          if [ -d "$HORIZON_DIR/target" ]; then
+            find "$HORIZON_DIR/target" -type f -exec touch {} +
+          fi
       - name: Build iOS static library
         env:
           HORIZON_DIR: ${{ runner.temp }}/horizon
