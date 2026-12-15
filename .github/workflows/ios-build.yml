@@ -41,7 +41,14 @@ jobs:
           if 'use std::sync::atomic::AtomicU32;' not in t:
               p.write_text(t + '\nuse std::sync::atomic::AtomicU32;\n')
           PY
+      - name: Restore full target cache
+        id: rawtarget
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ runner.temp }}/horizon/target
+          key: raw-target-v1
       - uses: Swatinem/rust-cache@v2
+        if: steps.rawtarget.outputs.cache-hit != 'true'
         with:
           workspaces: "${{ runner.temp }}/horizon -> target"
           key: xycl-nclr4
@@ -73,6 +80,12 @@ jobs:
           cd "$HORIZON_DIR"
           IPHONEOS_DEPLOYMENT_TARGET=15.0 cargo build -p horizon-ios --target aarch64-apple-ios --profile fast
           cargo build -p cargo-horizon-mod --profile fast
+      - name: Save full target cache
+        if: steps.rawtarget.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ runner.temp }}/horizon/target
+          key: raw-target-v1
       - name: Generate host WASM standard library
         if: false
         env:
