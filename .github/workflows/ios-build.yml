@@ -63,7 +63,7 @@ jobs:
         run: |
           set -euo pipefail
           if [ -d "$HORIZON_DIR/target" ]; then
-            find "$HORIZON_DIR/target" -type f -exec touch -t 203001010000 {} +
+            find "$HORIZON_DIR/target" -type f -exec touch -t 202406010000 {} +
           fi
       - name: Build iOS static library
         env:
@@ -73,14 +73,16 @@ jobs:
           cd "$HORIZON_DIR"
           IPHONEOS_DEPLOYMENT_TARGET=15.0 cargo build -p horizon-ios --target aarch64-apple-ios --profile fast
           cargo build -p cargo-horizon-mod --profile fast
+      - name: Install Rust 1.99.1 WASM standard library toolchain
+        run: |
+          set -euxo pipefail
+          rustup toolchain install 1.99.1 --profile minimal --target wasm32-unknown-unknown --component rust-src
       - name: Generate host WASM standard library
         env:
           HORIZON_DIR: ${{ runner.temp }}/horizon
         run: |
           set -euxo pipefail
-          export RUSTUP_HOME="$GITHUB_WORKSPACE/.local/rustup"
           export PATH="$HOME/.cargo/bin:$PATH"
-          mkdir -p "$RUSTUP_HOME"
           cd "$HORIZON_DIR"
           OUT="$GITHUB_WORKSPACE/ios/wasm-std/horizon-wasm-std-1.99.1-x86_64.wasm"
           "$HORIZON_DIR/target/fast/cargo-horizon-mod" horizon-mod wasm-std "$OUT"
