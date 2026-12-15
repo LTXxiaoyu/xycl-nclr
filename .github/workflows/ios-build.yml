@@ -122,9 +122,14 @@ jobs:
       - name: Build iOS static library
         env:
           HORIZON_DIR: ${{ runner.temp }}/horizon
+          RAW_TARGET_HIT: ${{ steps.rawtarget.outputs.cache-hit }}
         run: |
           set -euxo pipefail
           cd "$HORIZON_DIR"
+          if [ "${RAW_TARGET_HIT:-}" = "true" ] && [ -f "$HORIZON_DIR/target/aarch64-apple-ios/fast/libhorizon_ios.a" ] && [ -x "$HORIZON_DIR/target/fast/cargo-horizon-mod" ]; then
+            echo "Raw target cache hit with expected artifacts; skipping Rust rebuild."
+            exit 0
+          fi
           IPHONEOS_DEPLOYMENT_TARGET=15.0 cargo build -p horizon-ios --target aarch64-apple-ios --profile fast
           cargo build -p cargo-horizon-mod --profile fast
       - name: Save full Rust target cache
