@@ -1,5 +1,6 @@
 #import "XYCLBridge.h"
 #import "XYCLWebViewController.h"
+#import "XYCLControls.h"
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
 #import <AVFoundation/AVFoundation.h>
 #import <ifaddrs.h>
@@ -499,6 +500,7 @@ static NSString *XYCLSoundURL(NSString *name) {
     }
     [self hidePreparation];
 
+    XYCLControlsApplyActiveLayout();
     NSString *touchController = NCLRActiveTouchController();
     NSError *touchError = nil;
     BOOL touchReady = YES;
@@ -844,15 +846,7 @@ static NSString *XYCLSoundURL(NSString *name) {
     dispatch_async(dispatch_get_main_queue(), ^{
         UIViewController *presenter = [self topPresenter];
         if (!presenter) return;
-        UIViewController *editor = nil;
-        if ([NCLRActiveTouchController() isEqualToString:@"touchpad"]) {
-            editor = [[NCLRTouchpadEditorController alloc] initWithProfile:NCLRReadTouchpadProfile() palette:NCLRLauncherPalette()];
-        } else {
-            editor = [[NCLRKeymapController alloc] init];
-        }
-        editor.view.tintColor = NCLRAccent();
-        editor.modalPresentationStyle = UIModalPresentationFullScreen;
-        [presenter presentViewController:editor animated:!UIAccessibilityIsReduceMotionEnabled() completion:nil];
+        XYCLControlsPresentEditor(presenter);
     });
 }
 
@@ -950,6 +944,19 @@ static NSString *XYCLSoundURL(NSString *name) {
         [self openControlsEditor];
         return nil;
     }
+    if ([method isEqualToString:@"resetControlLayout"]) {
+        dispatch_async(dispatch_get_main_queue(), ^{ XYCLControlsResetToDefault(); });
+        return @YES;
+    }
+    if ([method isEqualToString:@"exportControls"]) {
+        if (NSThread.isMainThread) return @(XYCLControlsExportActiveLayout());
+        __block BOOL exported = NO;
+        dispatch_sync(dispatch_get_main_queue(), ^{ exported = XYCLControlsExportActiveLayout(); });
+        return @(exported);
+    }
+    if ([method isEqualToString:@"importControlPath"]) {
+        return @(XYCLControlsImportLayoutFromPath(XYCLStringArg(arguments, 0)));
+    }
     if ([method isEqualToString:@"getModVersions"]) {
         id seq = XYCLArg(arguments, 2);
         NSString *loader = XYCLStringArg(arguments, 1);
@@ -982,8 +989,6 @@ static NSString *XYCLSoundURL(NSString *name) {
     if ([method isEqualToString:@"cancelModCheck"] ||
         [method isEqualToString:@"installModWith"] || [method isEqualToString:@"installModWithType"] ||
         [method isEqualToString:@"installModFromModrinth"] || [method isEqualToString:@"requestAllFiles"] ||
-        [method isEqualToString:@"resetControlLayout"] ||
-        [method isEqualToString:@"exportControls"] || [method isEqualToString:@"importControlPath"] ||
         [method isEqualToString:@"stopRoom"] || [method isEqualToString:@"updateDownload"]) {
         return nil;
     }

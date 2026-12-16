@@ -11,6 +11,7 @@
 #import "NCLRModCommunity.h"
 #import "XYCLWebViewController.h"
 #import "XYCLBridge.h"
+#import "XYCLControls.h"
 #import <AVFoundation/AVFoundation.h>
 #import <CoreHaptics/CoreHaptics.h>
 #import <CoreMotion/CoreMotion.h>
@@ -11399,5 +11400,6 @@ int main(int argc, char *argv[]) {
 }
 
 // Same compile unit so the bridge can reuse the launcher's engine helpers.
+#import "XYCLControls.m"
 #import "XYCLBridge.m"
 #import "XYCLWebViewController.m"
