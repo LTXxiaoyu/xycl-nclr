@@ -14,6 +14,11 @@
 @property (nonatomic, strong) UILabel *prepLabel;
 @property (nonatomic, strong) AVAudioPlayer *audioPlayer;
 @property (nonatomic, copy) NSString *pendingBackgroundKind;
+@property (nonatomic, assign) BOOL rustInstalling;
+- (void)installLoader:(NSString *)loader mc:(NSString *)mc seq:(id)seq;
+- (void)openControlsEditor;
+- (void)notifyLoaderProgress:(id)seq percent:(NSInteger)percent label:(NSString *)label;
+- (void)notifyLoaderInstalled:(id)seq ok:(BOOL)ok message:(NSString *)message;
 - (NSString *)accountsJSON;
 - (NSArray *)logEntries;
 - (UIViewController *)topPresenter;
@@ -777,6 +782,80 @@ static NSString *XYCLSoundURL(NSString *name) {
     dispatch_async(dispatch_get_main_queue(), ^{ [self.controller evalJS:js]; });
 }
 
+#pragma mark - Rust loader install / controls editor
+
+- (void)notifyLoaderProgress:(id)seq percent:(NSInteger)percent label:(NSString *)label {
+    NSString *js = [NSString stringWithFormat:@"window.onLoaderProgress && window.onLoaderProgress(%@, %ld, %@);",
+                    XYCLJSArg(seq ?: @0), (long)percent, XYCLJSArg(label ?: @"")];
+    dispatch_async(dispatch_get_main_queue(), ^{ [self.controller evalJS:js]; });
+}
+
+- (void)notifyLoaderInstalled:(id)seq ok:(BOOL)ok message:(NSString *)message {
+    NSString *js = [NSString stringWithFormat:@"window.onLoaderInstalled && window.onLoaderInstalled(%@, %@, %@);",
+                    XYCLJSArg(seq ?: @0), ok ? @"true" : @"false", XYCLJSArg(message ?: @"")];
+    dispatch_async(dispatch_get_main_queue(), ^{ [self.controller evalJS:js]; });
+}
+
+- (void)installLoader:(NSString *)loader mc:(NSString *)mc seq:(id)seq {
+    if (![NSThread isMainThread]) {
+        dispatch_async(dispatch_get_main_queue(), ^{ [self installLoader:loader mc:mc seq:seq]; });
+        return;
+    }
+    if (![loader isEqualToString:@"horizon"]) {
+        [self notifyLoaderInstalled:seq ok:NO message:@"当前仅支持 Rust重写"];
+        return;
+    }
+    if (![mc isEqualToString:@"26.3"]) {
+        [self notifyLoaderInstalled:seq ok:NO message:@"Rust重写当前只支持 Minecraft 26.3"];
+        return;
+    }
+    NCLRResourcePreparer *preparer = [NCLRResourcePreparer shared];
+    if (self.rustInstalling || preparer.preparing) {
+        [self notifyLoaderInstalled:seq ok:NO message:@"游戏资源正在准备中，请稍候"];
+        return;
+    }
+    self.rustInstalling = YES;
+    __weak XYCLBridge *weakSelf = self;
+    [preparer prepareWithProgress:^(NSString *line) {
+        double value = NCLRResourcePreparer.shared.progressValue;
+        NSInteger percent = (NSInteger)llround(fmax(0.0, fmin(1.0, value)) * 100.0);
+        [weakSelf notifyLoaderProgress:seq percent:percent label:line ?: @"准备游戏资源"];
+    } completion:^(NSString *error) {
+        XYCLBridge *strongSelf = weakSelf;
+        if (!strongSelf) return;
+        strongSelf.rustInstalling = NO;
+        if (error.length) {
+            [strongSelf notifyLoaderInstalled:seq ok:NO message:error];
+            return;
+        }
+        NCLRStore *store = [NCLRStore shared];
+        NCLRVersion *target = nil;
+        for (NCLRVersion *item in store.versions) {
+            if ([item isKindOfClass:NCLRVersion.class] && [item.gameVersion isEqualToString:@"26.3"]) { target = item; break; }
+        }
+        if (!target) target = [store addVersionNamed:@"Minecraft 26.3" game:@"26.3" loader:@"Rust重写"];
+        if (target) [store selectVersion:target];
+        [strongSelf notifyLoaderProgress:seq percent:100 label:@"资源准备完成"];
+        [strongSelf notifyLoaderInstalled:seq ok:YES message:@"ok"];
+    }];
+}
+
+- (void)openControlsEditor {
+    dispatch_async(dispatch_get_main_queue(), ^{
+        UIViewController *presenter = [self topPresenter];
+        if (!presenter) return;
+        UIViewController *editor = nil;
+        if ([NCLRActiveTouchController() isEqualToString:@"touchpad"]) {
+            editor = [[NCLRTouchpadEditorController alloc] initWithProfile:NCLRReadTouchpadProfile() palette:NCLRLauncherPalette()];
+        } else {
+            editor = [[NCLRKeymapController alloc] init];
+        }
+        editor.view.tintColor = NCLRAccent();
+        editor.modalPresentationStyle = UIModalPresentationFullScreen;
+        [presenter presentViewController:editor animated:!UIAccessibilityIsReduceMotionEnabled() completion:nil];
+    });
+}
+
 #pragma mark - Dispatch
 
 - (id)call:(NSString *)method args:(NSArray *)args {
@@ -862,7 +941,15 @@ static NSString *XYCLSoundURL(NSString *name) {
     }
     if ([method isEqualToString:@"importMod"]) return @YES;
     if ([method isEqualToString:@"getModGameVersion"]) return @"26.3";
-    if ([method isEqualToString:@"isLoaderInstalling"]) return @NO;
+    if ([method isEqualToString:@"isLoaderInstalling"]) return @(self.rustInstalling);
+    if ([method isEqualToString:@"installLoader"]) {
+        [self installLoader:XYCLStringArg(arguments, 0) mc:XYCLStringArg(arguments, 1) seq:XYCLArg(arguments, 3)];
+        return nil;
+    }
+    if ([method isEqualToString:@"openControlsEditor"]) {
+        [self openControlsEditor];
+        return nil;
+    }
     if ([method isEqualToString:@"getModVersions"]) {
         id seq = XYCLArg(arguments, 2);
         NSString *loader = XYCLStringArg(arguments, 1);
@@ -892,10 +979,10 @@ static NSString *XYCLSoundURL(NSString *name) {
         dispatch_async(dispatch_get_main_queue(), ^{ [self.controller evalJS:js]; });
         return nil;
     }
-    if ([method isEqualToString:@"cancelModCheck"] || [method isEqualToString:@"installLoader"] ||
+    if ([method isEqualToString:@"cancelModCheck"] ||
         [method isEqualToString:@"installModWith"] || [method isEqualToString:@"installModWithType"] ||
         [method isEqualToString:@"installModFromModrinth"] || [method isEqualToString:@"requestAllFiles"] ||
-        [method isEqualToString:@"openControlsEditor"] || [method isEqualToString:@"resetControlLayout"] ||
+        [method isEqualToString:@"resetControlLayout"] ||
         [method isEqualToString:@"exportControls"] || [method isEqualToString:@"importControlPath"] ||
         [method isEqualToString:@"stopRoom"] || [method isEqualToString:@"updateDownload"]) {
         return nil;

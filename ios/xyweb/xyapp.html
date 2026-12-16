@@ -2,8 +2,7 @@
 <html lang="zh-CN">
 <head>
 <meta charset="UTF-8">
-<meta id="xyViewport" name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
-<script>(function(){try{if(navigator.platform==='MacIntel'&&navigator.maxTouchPoints>1||/iPad/.test(navigator.userAgent)){var m=document.getElementById('xyViewport');if(m)m.setAttribute('content','width=device-width, initial-scale=1.45, maximum-scale=1.45, user-scalable=no');}}catch(e){}})();</script>
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
 <title>XYCL启动器</title>
 <style>
 :root{--bg:#f2f6fa;--sidebar-bg:#fff;--text:#333;--text-light:#718096;--card-bg:#fff;--border:#e2e8f0;--primary:#63b3ed;--shadow:0 4px 15px rgba(0,0,0,.04);}
@@ -1017,21 +1016,9 @@ body.has-bg.dark-mode .mp-ip{background:rgba(20,20,20,.3);}}
 <button class="back-btn" onclick="switchAppTab(null,'view-game-download')" data-zh="← 返回" data-en="← Back">← 返回</button>
 <div class="loader-header"><span id="selectedVersionText" class="version-tag">1.20.1</span></div>
 <div class="loader-list">
-<div class="loader-item" id="item-forge" onclick="selectLoader('forge')">
-<div class="loader-info"><span class="loader-name">Forge</span><span class="loader-desc" data-zh="玩法丰富，性能优化不好" data-en="Rich modding, poor performance">玩法丰富，性能优化不好</span></div>
-<span class="loader-status" data-zh="可以添加" data-en="Available">可以添加</span><span class="loader-arrow">›</span>
-</div>
-<div class="loader-item" id="item-neoforge" onclick="selectLoader('neoforge')">
-<div class="loader-info"><span class="loader-name">NeoForge</span><span class="loader-desc" data-zh="基于Forge优化性能更好的版本" data-en="Better performance based on Forge">基于Forge优化性能更好的版本</span></div>
-<span class="loader-status" data-zh="可以添加" data-en="Available">可以添加</span><span class="loader-arrow">›</span>
-</div>
-<div class="loader-item" id="item-fabric" onclick="selectLoader('fabric')">
-<div class="loader-info"><span class="loader-name">Fabric</span><span class="loader-desc" data-zh="机制优化，适用高版本，支持模组组" data-en="Mechanism optimized, high versions, fewer mods">机制优化，适用高版本，支持模组组</span></div>
-<span class="loader-status" data-zh="可以添加" data-en="Available">可以添加</span><span class="loader-arrow">›</span>
-</div>
-<div class="loader-item" id="item-optifine" onclick="selectLoader('optifine')">
-<div class="loader-info"><span class="loader-name">OptiFine</span><span class="loader-desc" data-zh="高清修复，光影支持(高版本不可用)" data-en="HD repair, shaders support (unavailable on high versions)">高清修复，光影支持(高版本不可用)</span></div>
-<span class="loader-status" data-zh="可以添加" data-en="Available">可以添加</span><span class="loader-arrow">›</span>
+<div class="loader-item" id="item-horizon" onclick="selectLoader('horizon')">
+<div class="loader-info"><span class="loader-name">Rust重写</span><span class="loader-desc" data-zh="NCLR Rust 引擎，支持 Minecraft 26.3" data-en="NCLR Rust engine, Minecraft 26.3">NCLR Rust 引擎，支持 Minecraft 26.3</span></div>
+<span class="loader-status" data-zh="内置" data-en="Built-in">内置</span><span class="loader-arrow">›</span>
 </div>
 </div>
 </div>
@@ -2768,6 +2755,17 @@ function modProgress(file,pct){
 }
 
 function selectLoader(loader){
+if(loader==='horizon'){
+  if(currentVersion&&currentVersion!=='26.3'){
+    playSound('error.mp4');
+    showToast(currentLang==='zh'?'Rust重写当前只支持 Minecraft 26.3':'Rust rewrite supports Minecraft 26.3 only','warning');
+    return;
+  }
+  currentLoader='horizon';selectedLoaderVersion='';
+  switchAppTab(null,'view-download');
+  setTimeout(function(){try{openDownloadModal();}catch(e){}},150);
+  return;
+}
 if(loader==='optifine'&&currentVersion.localeCompare('1.20',undefined,{numeric:true})>0){
 playSound('error.mp4');
 showToast(currentLang==='zh'?'OptiFine 在当前版本'+currentVersion+')不可用，请选择其他加载器！':'OptiFine is not available for version '+currentVersion+'.','error');
@@ -4459,7 +4457,7 @@ if(dis)e.classList.add('dl-disabled');else e.classList.remove('dl-disabled');
 
 function refreshDlUi(){
 const btn=document.getElementById('dlConfirmBtn');
-if(btn)btn.disabled=!(dlChannel&&dlVersion&&dlLoaderId&&(dlLoaderId==='vanilla'||dlLoaderVer));
+if(btn)btn.disabled=!(dlChannel&&dlVersion&&dlLoaderId&&(dlLoaderId==='vanilla'||dlLoaderId==='horizon'||dlLoaderVer));
 }
 
 function overlayClose(e,id){
@@ -4494,7 +4492,7 @@ for(let i=0;i<kids.length;i++)kids[i].classList.remove('active');
 function dlGrassIcon(){return '<img class="ld-ic" src="loader_icons/grass.png" alt="">';}
 
 function dlLoaderSvg(id){
-  var map={vanilla:'grass',forge:'forge',neoforge:'neoforge',fabric:'fabric'};
+  var map={vanilla:'grass',horizon:'grass',forge:'forge',neoforge:'neoforge',fabric:'fabric'};
   if(map[id])return '<img class="ld-ic" src="loader_icons/'+map[id]+'.png" alt="">';
   return '<svg class="ld-ic" viewBox="0 0 16 16" width="18" height="18"><rect width="16" height="16" rx="3" fill="#22a06b"/><circle cx="7" cy="7" r="3" stroke="#fff" stroke-width="1.5" fill="none"/><path d="M9.4 9.4 L12 12" stroke="#fff" stroke-width="1.5" stroke-linecap="round"/></svg>';
 }
@@ -4503,7 +4501,7 @@ function renderDlLoaderList(){
   var list=document.getElementById('dlLoaderList');
   if(!list)return;
   var zh=currentLang==='zh';
-  var defs=[['vanilla',zh?'原版（Vanilla）':'Vanilla','#6f9350','grass'],['forge','Forge','#c2703a','anvil'],['neoforge','NeoForge','#8b5cf6','anvil'],['fabric','Fabric','#3b82f6','needle'],['optifine','OptiFine','#22a06b','glass']];
+  var defs=[['horizon',zh?'Rust重写':'Rust Rewrite','#3b82f6','grass']];
   var html='';
   for(var i=0;i<defs.length;i++){
     html+='<div class="dl-item'+(dlLoaderId===defs[i][0]?' active':'')+'" data-id="'+defs[i][0]+'" data-name="'+defs[i][1]+'">'+dlLoaderSvg(defs[i][0])+'<span class="dl-tx">'+defs[i][1]+'</span></div>';
@@ -4647,6 +4645,7 @@ function pickDlVersion(v){
 }
 
 function loaderIconHtml(id){
+  if(id==='horizon')return '<span class="ld-ic-wrap">'+dlLoaderSvg('horizon')+'</span>';
   var defs=mvLoaderDefs();
   for(var i=0;i<defs.length;i++)if(defs[i][0]===id)return '<span class="ld-ic-wrap">'+dlLoaderSvg(defs[i][0])+'</span>';
   return '';
@@ -4667,8 +4666,8 @@ function pickDlLoader(id,name){
   if(warn)warn.style.display=(id==='vanilla')?'block':'none';
   syncDlApiHint();
   var llist=document.getElementById('dlLoaderVerList');if(llist)llist.innerHTML='';
-  if(id==='vanilla'){
-    setTextEl('dlLoaderVerText',currentLang==='zh'?'原版无需加载器版本':'Not needed');
+  if(id==='vanilla'||id==='horizon'){
+    setTextEl('dlLoaderVerText',currentLang==='zh'?(id==='horizon'?'无需选择（内置）':'原版无需加载器版本'):(id==='horizon'?'Built-in':'Not needed'));
     setDlLock('dlLoaderVerBox',true);
   }else{
     setTextEl('dlLoaderVerText',currentLang==='zh'?'正在获取...':'Loading...');
@@ -4950,7 +4949,27 @@ function confirmDownloadModal(){
 const version=dlVersion;
 const loader=dlLoaderId||'vanilla';
 if(!version)return;
-if(loader!=='vanilla'&&!dlLoaderVer)return;
+if(loader!=='vanilla'&&loader!=='horizon'&&!dlLoaderVer)return;
+if(loader==='horizon'){
+if(version!=='26.3'){showToast(currentLang==='zh'?'Rust重写当前只支持 Minecraft 26.3':'Rust rewrite supports Minecraft 26.3 only','warning');return;}
+closeDownloadModal();
+currentVersion=version;currentLoader=loader;selectedLoaderVersion='';
+pendingFabricApi=null;pendingLoaderInstall=null;lastInstallReq=null;
+installingVersionName=version;installingVersionKey=instNorm(version+'-horizon');
+loaderInstalling=true;installerPending=false;copyInfo.installMode=true;
+window.__lastInstallTs=Date.now();installRetried=false;installDiedCount=0;installRetries=0;
+try{stopCopyTimer();}catch(e){}
+resetCopyInfo();
+showDownloadToast();
+var rt=downloadToastEl();
+if(rt){rt.className='toast downloading';rt.innerHTML='<span class="toast-title">'+(currentLang==='zh'?'正在准备 Minecraft ':'Preparing Minecraft ')+version+' 0%</span><span class="toast-link">'+(currentLang==='zh'?'查看详情 >':'View details >')+'</span>';}
+installUiText(currentLang==='zh'?'准备中':'Preparing',0);
+uiLog('rust-install-start mc='+version);
+var rseq=''+(++dlInstallSeq);
+try{Android.installLoader('horizon',version,'',rseq);}catch(e){}
+armInstallWatch();armInstallPoll();
+return;
+}
 if(loader==='optifine'){
 showToast(currentLang==='zh'?'OptiFine 暂不支持自动安装':'OptiFine auto install unsupported','warning');
 return;

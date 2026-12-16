@@ -150,7 +150,7 @@ static NSString *const kXYStyle = @"(function(){"
 
 // 与安卓 assets/ 里的前端保持一致：bundle 只带一份只读副本，首次启动同步到 Documents/xyweb，
 // 之后 UI 资源（背景/音效/图标）和 GAME_DIR 都在同一个可读目录里，方便以后热更新 HTML。
-static NSString *const kXYWebAssetsVersion = @"2";
+static NSString *const kXYWebAssetsVersion = @"3";
 
 - (NSString *)syncWebAssets {
     NSFileManager *fm = NSFileManager.defaultManager;
