@@ -1127,7 +1127,8 @@ static BOOL XYCLWriteShaderPackSelection(NSString *value) {
         NSFileHandle *handle = [NSFileHandle fileHandleForReadingAtPath:sourcePath];
         NSData *head = [handle readDataOfLength:2];
         [handle closeFile];
-        if (head.length < 2 || !(head.bytes[0] == 'P' && head.bytes[1] == 'K')) {
+        const unsigned char *bytes = head.bytes;
+        if (head.length < 2 || !(bytes[0] == 'P' && bytes[1] == 'K')) {
             if (outError) *outError = @"不是有效的 .zip 光影包";
             return NO;
         }
