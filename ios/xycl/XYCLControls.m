@@ -239,8 +239,8 @@ static BOOL XYCLControlsFrameForItem(NSDictionary *item, CGFloat savedScale, CGF
 static void XYCLRecordGeometry(CGRect frame, CGRect safe, CGSize screen, NSMutableDictionary *record) {
     CGFloat shorter = MIN(screen.width, screen.height);
     if (shorter <= 0) return;
-    CGFloat centerX = safe.origin.x + CGRectGetMidX(frame);
-    CGFloat centerY = safe.origin.y + CGRectGetMidY(frame);
+    CGFloat centerX = CGRectGetMidX(frame);
+    CGFloat centerY = CGRectGetMidY(frame);
     CGFloat width = fmin(0.9, fmax(0.00001, frame.size.width / shorter));
     CGFloat height = fmin(0.9, fmax(0.00001, frame.size.height / shorter));
     record[@"x"] = @(fmin(1.0, fmax(0.0, centerX / screen.width)));
@@ -434,17 +434,257 @@ BOOL XYCLControlsExportActiveLayout(void) {
     [presenter presentViewController:activity animated:YES completion:nil];
     return YES;
 }
-void XYCLControlsPresentEditor(UIViewController *presenter) {
-    void (^show)(void) = ^{
-        UIViewController *host = presenter ?: XYCLControlsTopViewController();
-        if (!host) return;
-        XYCLControlsPrepareEnvironment();
-        UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"键位编辑器"
-            message:@"键位编辑器将在下一阶段提供，当前使用默认布局。" preferredStyle:UIAlertControllerStyleAlert];
-        [alert addAction:[UIAlertAction actionWithTitle:@"知道了" style:UIAlertActionStyleDefault handler:nil]];
-        [host presentViewController:alert animated:YES completion:nil];
+static NSString *XYCLControlsJSONString(id object) {
+    if (!object || ![NSJSONSerialization isValidJSONObject:object]) return nil;
+    NSData *data = [NSJSONSerialization dataWithJSONObject:object options:0 error:nil];
+    return data ? [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding] : nil;
+}
+static NSString *XYCLControlsErrorJSON(NSString *message) {
+    NSString *json = XYCLControlsJSONString(@{@"ok": @NO, @"err": message ?: @"操作失败"});
+    return json ?: @"{\"ok\":false,\"err\":\"操作失败\"}";
+}
+static NSArray<NSString *> *XYCLControlsLayoutNames(void) {
+    NSArray *items = [NSFileManager.defaultManager contentsOfDirectoryAtPath:XYCLControlsDirectory() error:nil] ?: @[];
+    NSMutableArray<NSString *> *names = [NSMutableArray array];
+    for (NSString *item in items) {
+        if ([item.pathExtension.lowercaseString isEqualToString:@"json"]) [names addObject:item];
+    }
+    [names sortUsingSelector:@selector(localizedStandardCompare:)];
+    return names;
+}
+static NSDictionary *XYCLControlsReadLayoutNamed(NSString *rawName) {
+    XYCLControlsPrepareEnvironment();
+    NSString *name = rawName.length ? XYCLControlsNormalizeFileName(rawName) : XYCLControlsCurrentFileName();
+    NSString *path = [XYCLControlsDirectory() stringByAppendingPathComponent:name];
+    NSFileManager *fm = NSFileManager.defaultManager;
+    if (![fm fileExistsAtPath:path] && (!rawName.length || [name isEqualToString:@"default.json"])) {
+        NSString *bundled = XYCLControlsBundledDefaultLayoutPath();
+        if (bundled.length && [fm fileExistsAtPath:bundled]) [fm copyItemAtPath:bundled toPath:path error:nil];
+    }
+    NSData *data = [NSData dataWithContentsOfFile:path];
+    if (!data) return nil;
+    id object = [NSJSONSerialization JSONObjectWithData:data options:0 error:nil];
+    return [object isKindOfClass:NSDictionary.class] ? object : nil;
+}
+NSString *XYCLControlsStateJSON(NSString * _Nullable layoutName) {
+    XYCLControlsPrepareEnvironment();
+    NSString *name = layoutName.length ? XYCLControlsNormalizeFileName(layoutName) : XYCLControlsCurrentFileName();
+    NSDictionary *layout = XYCLControlsReadLayoutNamed(name);
+    if (!layout) return XYCLControlsErrorJSON(@"找不到键位布局");
+    NSInteger version = [layout[@"version"] respondsToSelector:@selector(integerValue)] ? [layout[@"version"] integerValue] : 0;
+    if (version != 8) return XYCLControlsErrorJSON(@"不支持的键位布局版本");
+    CGSize screen = XYCLControlsScreenSize();
+    CGRect safe = XYCLControlsSafeArea(CGRectMake(0, 0, screen.width, screen.height));
+    NSNumber *scaleValue = [NSUserDefaults.standardUserDefaults objectForKey:@"control.button_scale"];
+    CGFloat savedScale = [scaleValue respondsToSelector:@selector(doubleValue)] && [scaleValue doubleValue] > 0 ? [scaleValue doubleValue] : 100.0;
+    CGFloat currentScale = XYCLNumber(layout[@"scaledAt"], savedScale);
+    if (!(currentScale > 0)) currentScale = savedScale;
+    NSMutableArray *controls = [NSMutableArray array];
+    NSArray *source = [layout[@"mControlDataList"] isKindOfClass:NSArray.class] ? layout[@"mControlDataList"] : @[];
+    for (NSUInteger index = 0; index < source.count; index++) {
+        NSDictionary *item = source[index];
+        if (![item isKindOfClass:NSDictionary.class]) continue;
+        id displayInGame = item[@"displayInGame"];
+        if ([displayInGame respondsToSelector:@selector(boolValue)] && ![displayInGame boolValue]) continue;
+        CGRect frame;
+        if (!XYCLControlsFrameForItem(item, savedScale, currentScale, safe, &frame)) continue;
+        if (frame.size.width < 2 || frame.size.height < 2) continue;
+        NSMutableArray *codes = [NSMutableArray array];
+        id keycodes = item[@"keycodes"];
+        if ([keycodes isKindOfClass:NSArray.class]) {
+            for (id entry in (NSArray *)keycodes) {
+                if ([entry isKindOfClass:NSNumber.class] && [entry integerValue] != 0 && codes.count < 4) [codes addObject:entry];
+            }
+        }
+        if (codes.count == 0) continue;
+        NSMutableDictionary *record = [NSMutableDictionary dictionary];
+        XYCLRecordGeometry(frame, safe, screen, record);
+        record[@"i"] = @(index);
+        record[@"name"] = [item[@"name"] isKindOfClass:NSString.class] ? item[@"name"] : @"";
+        record[@"keys"] = codes;
+        record[@"toggle"] = @(XYCLBoolean(item[@"isToggle"]));
+        record[@"swipe"] = @(XYCLBoolean(item[@"isSwipeable"]));
+        float opacity = [item[@"opacity"] respondsToSelector:@selector(floatValue)] ? [item[@"opacity"] floatValue] : 1.0f;
+        record[@"opacity"] = @(fmin(1.0, fmax(0.15, opacity)));
+        [controls addObject:record];
+    }
+    NSMutableArray *joysticks = [NSMutableArray array];
+    NSArray *joystickSource = [layout[@"mJoystickDataList"] isKindOfClass:NSArray.class] ? layout[@"mJoystickDataList"] : @[];
+    for (NSUInteger index = 0; index < joystickSource.count; index++) {
+        NSDictionary *item = joystickSource[index];
+        if (![item isKindOfClass:NSDictionary.class]) continue;
+        CGRect frame;
+        if (!XYCLControlsFrameForItem(item, savedScale, currentScale, safe, &frame)) continue;
+        frame.size.height = frame.size.width;
+        NSMutableDictionary *record = [NSMutableDictionary dictionary];
+        XYCLRecordGeometry(frame, safe, screen, record);
+        record[@"i"] = @(index);
+        record[@"name"] = [item[@"name"] isKindOfClass:NSString.class] && [item[@"name"] length] ? item[@"name"] : @"移动";
+        [joysticks addObject:record];
+        break;
+    }
+    NSDictionary *payload = @{
+        @"ok": @YES, @"name": name, @"current": XYCLControlsCurrentFileName(),
+        @"layouts": XYCLControlsLayoutNames(), @"scaledAt": @(savedScale),
+        @"screen": @{@"w": @(screen.width), @"h": @(screen.height), @"safeX": @(safe.origin.x), @"safeY": @(safe.origin.y), @"safeW": @(safe.size.width), @"safeH": @(safe.size.height)},
+        @"controls": controls, @"joysticks": joysticks
     };
-    if (NSThread.isMainThread) show(); else dispatch_async(dispatch_get_main_queue(), show);
+    return XYCLControlsJSONString(payload) ?: XYCLControlsErrorJSON(@"键位布局序列化失败");
+}
+static NSDictionary *XYCLControlsGeometryForNormalized(CGFloat nx, CGFloat ny, CGFloat nw, CGFloat nh, CGSize screen, CGRect safe, CGFloat shorter, BOOL square) {
+    nw = fmin(0.9, fmax(0.00001, nw));
+    nh = fmin(0.9, fmax(0.00001, nh));
+    if (square) nh = nw;
+    CGFloat W = nw * shorter, H = nh * shorter;
+    CGFloat centerX = fmin(1.0, fmax(0.0, nx)) * screen.width;
+    CGFloat centerY = fmin(1.0, fmax(0.0, ny)) * screen.height;
+    CGFloat fx = 0;
+    if (safe.size.width - W > 0.5) {
+        CGFloat left = centerX - safe.origin.x - W / 2;
+        fx = fmin(1.0, fmax(0.0, left / (safe.size.width - W)));
+    }
+    CGFloat fy = 0;
+    if (safe.size.height - H > 0.5) {
+        CGFloat top = centerY - safe.origin.y - H / 2;
+        fy = fmin(1.0, fmax(0.0, top / (safe.size.height - H)));
+    }
+    return @{@"width": @(W), @"height": @(H),
+             @"dynamicX": [NSString stringWithFormat:@"(${screen_width} - ${width}) * %.8f", fx],
+             @"dynamicY": [NSString stringWithFormat:@"(${screen_height} - ${height}) * %.8f", fy]};
+}
+NSString *XYCLControlsSaveLayoutPayload(NSString *payload) {
+    XYCLControlsPrepareEnvironment();
+    if (![payload isKindOfClass:NSString.class] || !payload.length) return XYCLControlsErrorJSON(@"保存数据为空");
+    NSData *payloadData = [payload dataUsingEncoding:NSUTF8StringEncoding];
+    id decoded = payloadData ? [NSJSONSerialization JSONObjectWithData:payloadData options:0 error:nil] : nil;
+    if (![decoded isKindOfClass:NSDictionary.class]) return XYCLControlsErrorJSON(@"保存数据格式错误");
+    NSDictionary *request = decoded;
+    NSString *baseRaw = [request[@"base"] isKindOfClass:NSString.class] ? [request[@"base"] lastPathComponent] : @"";
+    NSString *targetRaw = [request[@"name"] isKindOfClass:NSString.class] ? request[@"name"] : @"";
+    NSString *target = XYCLControlsNormalizeFileName(targetRaw.length ? targetRaw : (baseRaw.length ? baseRaw : XYCLControlsCurrentFileName()));
+    NSDictionary *baseLayout = XYCLControlsReadLayoutNamed(baseRaw.length ? baseRaw : nil);
+    if (!baseLayout) baseLayout = XYCLControlsReadLayoutNamed(@"default.json");
+    if (!baseLayout) return XYCLControlsErrorJSON(@"找不到基础键位布局");
+    NSInteger version = [baseLayout[@"version"] respondsToSelector:@selector(integerValue)] ? [baseLayout[@"version"] integerValue] : 0;
+    if (version != 8) return XYCLControlsErrorJSON(@"不支持的键位布局版本");
+    NSData *baseData = [NSJSONSerialization dataWithJSONObject:baseLayout options:0 error:nil];
+    id mutableObject = baseData ? [NSJSONSerialization JSONObjectWithData:baseData options:NSJSONReadingMutableContainers error:nil] : nil;
+    if (![mutableObject isKindOfClass:NSMutableDictionary.class]) return XYCLControlsErrorJSON(@"键位布局复制失败");
+    NSMutableDictionary *layout = mutableObject;
+    NSMutableArray *items = [layout[@"mControlDataList"] isKindOfClass:NSArray.class] ? [layout[@"mControlDataList"] mutableCopy] : [NSMutableArray array];
+    NSMutableArray *joysticks = [layout[@"mJoystickDataList"] isKindOfClass:NSArray.class] ? [layout[@"mJoystickDataList"] mutableCopy] : [NSMutableArray array];
+    CGSize screen = XYCLControlsScreenSize();
+    CGRect safe = XYCLControlsSafeArea(CGRectMake(0, 0, screen.width, screen.height));
+    CGFloat shorter = MIN(screen.width, screen.height);
+    if (shorter <= 0) return XYCLControlsErrorJSON(@"无法获取屏幕尺寸");
+    NSNumber *scaleValue = [NSUserDefaults.standardUserDefaults objectForKey:@"control.button_scale"];
+    CGFloat savedScale = [scaleValue respondsToSelector:@selector(doubleValue)] && [scaleValue doubleValue] > 0 ? [scaleValue doubleValue] : 100.0;
+    NSArray *controls = [request[@"controls"] isKindOfClass:NSArray.class] ? request[@"controls"] : @[];
+    for (NSDictionary *record in controls) {
+        if (![record isKindOfClass:NSDictionary.class]) continue;
+        NSInteger index = [record[@"i"] respondsToSelector:@selector(integerValue)] ? [record[@"i"] integerValue] : -1;
+        NSMutableDictionary *item = nil;
+        if (index >= 0 && (NSUInteger)index < items.count && [items[index] isKindOfClass:NSDictionary.class]) {
+            item = [items[index] mutableCopy];
+            items[index] = item;
+        }
+        if (!item) {
+            item = [@{@"name": @"按键", @"keycodes": @[@0, @0, @0, @0], @"dynamicX": @"0", @"dynamicY": @"0",
+                      @"width": @40, @"height": @40, @"isToggle": @NO, @"isSwipeable": @NO, @"opacity": @1.0,
+                      @"displayInGame": @YES, @"displayInMenu": @YES} mutableCopy];
+            [items addObject:item];
+        }
+        NSMutableArray *keycodes = [NSMutableArray array];
+        id keys = record[@"keys"];
+        if ([keys isKindOfClass:NSArray.class]) {
+            for (id entry in (NSArray *)keys) {
+                if ([entry isKindOfClass:NSNumber.class] && [entry integerValue] != 0 && keycodes.count < 4) [keycodes addObject:@([entry integerValue])];
+            }
+        }
+        while (keycodes.count < 4) [keycodes addObject:@0];
+        item[@"keycodes"] = keycodes;
+        item[@"name"] = [record[@"name"] isKindOfClass:NSString.class] ? record[@"name"] : @"";
+        item[@"isToggle"] = @([record[@"toggle"] respondsToSelector:@selector(boolValue)] && [record[@"toggle"] boolValue]);
+        item[@"isSwipeable"] = @([record[@"swipe"] respondsToSelector:@selector(boolValue)] && [record[@"swipe"] boolValue]);
+        float opacity = [record[@"opacity"] respondsToSelector:@selector(floatValue)] ? [record[@"opacity"] floatValue] : 1.0f;
+        item[@"opacity"] = @(fmin(1.0, fmax(0.15, opacity)));
+        item[@"displayInGame"] = @YES;
+        if (!item[@"displayInMenu"]) item[@"displayInMenu"] = @YES;
+        NSDictionary *geometry = XYCLControlsGeometryForNormalized(XYCLNumber(record[@"x"], 0.5), XYCLNumber(record[@"y"], 0.5), XYCLNumber(record[@"w"], 0.07), XYCLNumber(record[@"h"], 0.07), screen, safe, shorter, NO);
+        [item addEntriesFromDictionary:geometry];
+    }
+    NSArray *joystickRecords = [request[@"joysticks"] isKindOfClass:NSArray.class] ? request[@"joysticks"] : @[];
+    for (NSDictionary *record in joystickRecords) {
+        if (![record isKindOfClass:NSDictionary.class]) continue;
+        NSInteger index = [record[@"i"] respondsToSelector:@selector(integerValue)] ? [record[@"i"] integerValue] : -1;
+        NSMutableDictionary *item = nil;
+        if (index >= 0 && (NSUInteger)index < joysticks.count && [joysticks[index] isKindOfClass:NSDictionary.class]) {
+            item = [joysticks[index] mutableCopy];
+            joysticks[index] = item;
+        }
+        if (!item) {
+            item = [@{@"name": @"移动", @"width": @160, @"height": @160, @"dynamicX": @"0", @"dynamicY": @"0"} mutableCopy];
+            [joysticks addObject:item];
+        }
+        if (![item[@"name"] isKindOfClass:NSString.class] || ![item[@"name"] length]) item[@"name"] = @"移动";
+        NSDictionary *geometry = XYCLControlsGeometryForNormalized(XYCLNumber(record[@"x"], 0.2), XYCLNumber(record[@"y"], 0.75), XYCLNumber(record[@"w"], 0.16), XYCLNumber(record[@"w"], 0.16), screen, safe, shorter, YES);
+        [item addEntriesFromDictionary:geometry];
+    }
+    NSArray *deleted = [request[@"deleted"] isKindOfClass:NSArray.class] ? request[@"deleted"] : @[];
+    NSMutableIndexSet *deleteIndexes = [NSMutableIndexSet indexSet];
+    for (id entry in deleted) {
+        if (![entry isKindOfClass:NSNumber.class]) continue;
+        NSInteger index = [entry integerValue];
+        if (index >= 0 && (NSUInteger)index < items.count) [deleteIndexes addIndex:(NSUInteger)index];
+    }
+    if (deleteIndexes.count) [items removeObjectsAtIndexes:deleteIndexes];
+    layout[@"version"] = @8;
+    layout[@"scaledAt"] = @(savedScale);
+    layout[@"mControlDataList"] = items;
+    layout[@"mJoystickDataList"] = joysticks;
+    NSData *outData = [NSJSONSerialization dataWithJSONObject:layout options:NSJSONWritingPrettyPrinted error:nil];
+    if (!outData) return XYCLControlsErrorJSON(@"键位布局生成失败");
+    NSString *outPath = [XYCLControlsDirectory() stringByAppendingPathComponent:target];
+    if (![outData writeToFile:outPath options:NSDataWritingAtomic error:nil]) return XYCLControlsErrorJSON(@"保存文件失败");
+    XYCLControlsSetPref(@"control.default_ctrl", target);
+    if (!XYCLControlsApplyActiveLayout()) return XYCLControlsErrorJSON(@"保存成功，但应用键位布局失败");
+    return XYCLControlsStateJSON(target);
+}
+NSString *XYCLControlsSelectLayout(NSString *name) {
+    XYCLControlsPrepareEnvironment();
+    if (![name isKindOfClass:NSString.class] || !name.length) return XYCLControlsErrorJSON(@"缺少布局名称");
+    NSString *target = XYCLControlsNormalizeFileName(name);
+    NSString *path = [XYCLControlsDirectory() stringByAppendingPathComponent:target];
+    if (![NSFileManager.defaultManager fileExistsAtPath:path]) return XYCLControlsErrorJSON(@"找不到这个键位布局");
+    if (!XYCLControlsReadLayoutNamed(target)) return XYCLControlsErrorJSON(@"键位布局无法读取");
+    NSString *previous = XYCLControlsCurrentFileName();
+    XYCLControlsSetPref(@"control.default_ctrl", target);
+    if (!XYCLControlsApplyActiveLayout()) {
+        XYCLControlsSetPref(@"control.default_ctrl", previous);
+        return XYCLControlsErrorJSON(@"应用键位布局失败");
+    }
+    return XYCLControlsStateJSON(target);
+}
+NSString *XYCLControlsDeleteLayout(NSString *name) {
+    XYCLControlsPrepareEnvironment();
+    if (![name isKindOfClass:NSString.class] || !name.length) return XYCLControlsErrorJSON(@"缺少布局名称");
+    NSString *target = XYCLControlsNormalizeFileName(name);
+    if ([target isEqualToString:@"default.json"]) return XYCLControlsErrorJSON(@"默认布局不能删除");
+    NSString *path = [XYCLControlsDirectory() stringByAppendingPathComponent:target];
+    if (![NSFileManager.defaultManager fileExistsAtPath:path]) return XYCLControlsErrorJSON(@"找不到这个键位布局");
+    NSError *error = nil;
+    if (![NSFileManager.defaultManager removeItemAtPath:path error:&error]) {
+        return XYCLControlsErrorJSON([NSString stringWithFormat:@"删除失败：%@", error.localizedDescription ?: @"未知错误"]);
+    }
+    if ([XYCLControlsCurrentFileName() isEqualToString:target]) {
+        XYCLControlsSetPref(@"control.default_ctrl", @"default.json");
+        XYCLControlsApplyActiveLayout();
+    }
+    return XYCLControlsJSONString(@{@"ok": @YES}) ?: XYCLControlsErrorJSON(@"删除失败");
+}
+
+void XYCLControlsPresentEditor(UIViewController *presenter) {
+    (void)presenter;
 }
 
 // The engine's touchpad editor still references this toolbar class from Swift.

@@ -10,5 +10,9 @@ void XYCLControlsResetToDefault(void);
 BOOL XYCLControlsImportLayoutFromPath(NSString *path);
 BOOL XYCLControlsExportActiveLayout(void);
 NSString *XYCLControlsActiveLayoutPath(void);
+NSString *XYCLControlsStateJSON(NSString * _Nullable layoutName);
+NSString *XYCLControlsSelectLayout(NSString *name);
+NSString *XYCLControlsSaveLayoutPayload(NSString *payload);
+NSString *XYCLControlsDeleteLayout(NSString *name);
 
 NS_ASSUME_NONNULL_END

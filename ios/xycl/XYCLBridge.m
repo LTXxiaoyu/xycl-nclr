@@ -17,6 +17,7 @@
 @property (nonatomic, copy) NSString *pendingBackgroundKind;
 @property (nonatomic, assign) BOOL rustInstalling;
 @property (nonatomic, assign) BOOL pendingSkinPick;
+@property (nonatomic, assign) BOOL pendingControlPick;
 - (void)installLoader:(NSString *)loader mc:(NSString *)mc seq:(id)seq;
 - (void)openControlsEditor;
 - (void)notifyLoaderProgress:(id)seq percent:(NSInteger)percent label:(NSString *)label;
@@ -30,6 +31,7 @@
 - (BOOL)copySkinFromPath:(NSString *)source fileName:(NSString **)outName error:(NSString **)outError;
 - (id)deleteSkinNamed:(NSString *)name;
 - (void)pickSkin;
+- (void)pickControlLayout;
 - (UIViewController *)topPresenter;
 - (void)alertTitle:(NSString *)title message:(NSString *)message;
 - (void)showPreparationMessage:(NSString *)message;
@@ -894,6 +896,8 @@ static NSString *XYCLSoundURL(NSString *name) {
         UIViewController *presenter = [self topPresenter];
         if (!presenter) return;
         self.pendingBackgroundKind = kind.length ? kind : @"img";
+        self.pendingSkinPick = NO;
+        self.pendingControlPick = NO;
         UIDocumentPickerViewController *picker = [[UIDocumentPickerViewController alloc] initForOpeningContentTypes:@[UTTypeImage, UTTypeMovie] asCopy:YES];
         picker.delegate = self;
         picker.allowsMultipleSelection = NO;
@@ -911,6 +915,7 @@ static NSString *XYCLSoundURL(NSString *name) {
         }
         self.pendingSkinPick = YES;
         self.pendingBackgroundKind = nil;
+        self.pendingControlPick = NO;
         UIDocumentPickerViewController *picker = [[UIDocumentPickerViewController alloc] initForOpeningContentTypes:@[UTTypePNG] asCopy:YES];
         picker.delegate = self;
         picker.allowsMultipleSelection = NO;
@@ -918,7 +923,34 @@ static NSString *XYCLSoundURL(NSString *name) {
     });
 }
 
+- (void)pickControlLayout {
+    dispatch_async(dispatch_get_main_queue(), ^{
+        UIViewController *presenter = [self topPresenter];
+        if (!presenter) {
+            NSString *js = @"window.xyOnControlLayoutPicked && window.xyOnControlLayoutPicked(false, '无法打开系统文件选择器');";
+            [self.controller evalJS:js];
+            return;
+        }
+        self.pendingSkinPick = NO;
+        self.pendingBackgroundKind = nil;
+        self.pendingControlPick = YES;
+        UIDocumentPickerViewController *picker = [[UIDocumentPickerViewController alloc] initForOpeningContentTypes:@[UTTypeJSON] asCopy:YES];
+        picker.delegate = self;
+        picker.allowsMultipleSelection = NO;
+        [presenter presentViewController:picker animated:YES completion:nil];
+    });
+}
+
 - (void)documentPicker:(UIDocumentPickerViewController *)controller didPickDocumentsAtURLs:(NSArray<NSURL *> *)urls {
+    if (self.pendingControlPick) {
+        self.pendingControlPick = NO;
+        NSURL *source = urls.firstObject;
+        BOOL ok = source ? XYCLControlsImportLayoutFromPath(source.path) : NO;
+        NSString *message = ok ? @"" : @"导入失败：不是有效的键位布局";
+        NSString *js = [NSString stringWithFormat:@"window.xyOnControlLayoutPicked && window.xyOnControlLayoutPicked(%@, %@);", ok ? @"true" : @"false", XYCLJSArg(message)];
+        dispatch_async(dispatch_get_main_queue(), ^{ [self.controller evalJS:js]; });
+        return;
+    }
     if (self.pendingSkinPick) {
         self.pendingSkinPick = NO;
         NSURL *source = urls.firstObject;
@@ -953,6 +985,12 @@ static NSString *XYCLSoundURL(NSString *name) {
 
 - (void)documentPickerWasCancelled:(UIDocumentPickerViewController *)controller {
     self.pendingBackgroundKind = nil;
+    if (self.pendingControlPick) {
+        self.pendingControlPick = NO;
+        NSString *js = @"window.xyOnControlLayoutPicked && window.xyOnControlLayoutPicked(false, '');";
+        dispatch_async(dispatch_get_main_queue(), ^{ [self.controller evalJS:js]; });
+        return;
+    }
     if (!self.pendingSkinPick) return;
     self.pendingSkinPick = NO;
     NSString *js = @"window.onSkinPicked && window.onSkinPicked(false, '');";
@@ -1024,9 +1062,7 @@ static NSString *XYCLSoundURL(NSString *name) {
 
 - (void)openControlsEditor {
     dispatch_async(dispatch_get_main_queue(), ^{
-        UIViewController *presenter = [self topPresenter];
-        if (!presenter) return;
-        XYCLControlsPresentEditor(presenter);
+        [self.controller evalJS:@"window.xyOpenControlEditor && window.xyOpenControlEditor();"];
     });
 }
 
@@ -1122,6 +1158,23 @@ static NSString *XYCLSoundURL(NSString *name) {
     }
     if ([method isEqualToString:@"openControlsEditor"]) {
         [self openControlsEditor];
+        return nil;
+    }
+    if ([method isEqualToString:@"getControlLayout"]) {
+        NSString *name = XYCLStringArg(arguments, 0);
+        return XYCLControlsStateJSON(name.length ? name : nil) ?: @"{}";
+    }
+    if ([method isEqualToString:@"useControlLayout"]) {
+        return XYCLControlsSelectLayout(XYCLStringArg(arguments, 0)) ?: @"{}";
+    }
+    if ([method isEqualToString:@"saveControlLayout"]) {
+        return XYCLControlsSaveLayoutPayload(XYCLStringArg(arguments, 0)) ?: @"{}";
+    }
+    if ([method isEqualToString:@"deleteControlLayout"]) {
+        return XYCLControlsDeleteLayout(XYCLStringArg(arguments, 0)) ?: @"{}";
+    }
+    if ([method isEqualToString:@"pickControlLayout"]) {
+        [self pickControlLayout];
         return nil;
     }
     if ([method isEqualToString:@"resetControlLayout"]) {
@@ -1277,7 +1330,7 @@ static NSString *XYCLSoundURL(NSString *name) {
     }
     if ([method isEqualToString:@"getAppVersion"]) {
         NSString *version = [NSBundle.mainBundle objectForInfoDictionaryKey:@"CFBundleShortVersionString"];
-        return version.length ? version : @"0.00.2";
+        return version.length ? version : @"0.00.3";
     }
     if ([method isEqualToString:@"getSystemLang"]) {
         NSString *language = NSLocale.preferredLanguages.firstObject ?: @"";
@@ -1434,6 +1487,8 @@ static NSString *XYCLSoundURL(NSString *name) {
         return nil;
     }
     if ([method isEqualToString:@"hasAllFiles"]) return @YES;
+    if ([method isEqualToString:@"getDownloadPath"]) return [XYCLDocsPath() stringByAppendingPathComponent:@"horizon-client/26.3"];
+    if ([method isEqualToString:@"showNativeUI"] || [method isEqualToString:@"hideNativeUI"]) return nil;
 
     if ([method isEqualToString:@"consumeAbnormalExit"]) {
         NSFileManager *fm = [NSFileManager defaultManager];
