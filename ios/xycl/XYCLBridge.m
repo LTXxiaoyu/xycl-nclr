@@ -18,6 +18,7 @@
 @property (nonatomic, assign) BOOL rustInstalling;
 @property (nonatomic, assign) BOOL pendingSkinPick;
 @property (nonatomic, assign) BOOL pendingControlPick;
+@property (nonatomic, assign) BOOL pendingShaderPick;
 - (void)installLoader:(NSString *)loader mc:(NSString *)mc seq:(id)seq;
 - (void)openControlsEditor;
 - (void)notifyLoaderProgress:(id)seq percent:(NSInteger)percent label:(NSString *)label;
@@ -32,6 +33,11 @@
 - (id)deleteSkinNamed:(NSString *)name;
 - (void)pickSkin;
 - (void)pickControlLayout;
+- (void)pickShaderPack;
+- (NSString *)shaderPacksJSON;
+- (NSString *)setShaderPackNamed:(NSString *)name;
+- (NSString *)deleteShaderPackNamed:(NSString *)name;
+- (BOOL)copyShaderPackFromPath:(NSString *)sourcePath fileName:(NSString **)outName error:(NSString **)outError;
 - (UIViewController *)topPresenter;
 - (void)alertTitle:(NSString *)title message:(NSString *)message;
 - (void)showPreparationMessage:(NSString *)message;
@@ -168,6 +174,120 @@ static NSString *XYCLSoundURL(NSString *name) {
     NSString *path = [[NSBundle mainBundle] pathForResource:clean ofType:nil inDirectory:@"sounds"];
     if (path.length == 0) path = [[NSBundle mainBundle] pathForResource:clean ofType:nil];
     return path;
+}
+
+static NSString *XYCLShaderPacksDirectory(void) {
+    return [XYCLDocsPath() stringByAppendingPathComponent:@"shaderpacks"];
+}
+
+static NSString *XYCLGraphicsConfigPath(void) {
+    return [XYCLDocsPath() stringByAppendingPathComponent:@"horizon-graphics.txt"];
+}
+
+static unsigned long long XYCLDirectorySize(NSString *path) {
+    NSFileManager *fm = NSFileManager.defaultManager;
+    BOOL isDirectory = NO;
+    if (![fm fileExistsAtPath:path isDirectory:&isDirectory]) return 0;
+    if (!isDirectory) {
+        NSDictionary *attrs = [fm attributesOfItemAtPath:path error:nil];
+        return [attrs[NSFileSize] unsignedLongLongValue];
+    }
+    unsigned long long total = 0;
+    for (NSString *name in [fm contentsOfDirectoryAtPath:path error:nil] ?: @[]) {
+        total += XYCLDirectorySize([path stringByAppendingPathComponent:name]);
+    }
+    return total;
+}
+
+static BOOL XYCLIsShaderPackDirectory(NSString *path, NSString **outType) {
+    NSString *shaders = [path stringByAppendingPathComponent:@"shaders"];
+    BOOL isDir = NO;
+    NSFileManager *fm = NSFileManager.defaultManager;
+    if ([fm fileExistsAtPath:shaders isDirectory:&isDir] && isDir) {
+        if (outType) *outType = @"classic";
+        return YES;
+    }
+    if ([fm fileExistsAtPath:[path stringByAppendingPathComponent:@"horizon-shaders.toml"]]) {
+        if (outType) *outType = @"horizon";
+        return YES;
+    }
+    return NO;
+}
+
+static NSArray<NSDictionary *> *XYCLScanShaderPacks(void) {
+    NSString *root = XYCLShaderPacksDirectory();
+    NSFileManager *fm = NSFileManager.defaultManager;
+    NSArray *names = [fm contentsOfDirectoryAtPath:root error:nil] ?: @[];
+    NSMutableArray *horizon = [NSMutableArray array];
+    NSMutableArray *classic = [NSMutableArray array];
+    for (NSString *name in names) {
+        if (!name.length || [name hasPrefix:@"."]) continue;
+        NSString *path = [root stringByAppendingPathComponent:name];
+        BOOL isDir = NO;
+        if (![fm fileExistsAtPath:path isDirectory:&isDir]) continue;
+        NSString *type = nil;
+        if (isDir) {
+            if (!XYCLIsShaderPackDirectory(path, &type)) continue;
+        } else {
+            NSString *ext = name.pathExtension.lowercaseString;
+            if ([ext isEqualToString:@"zip"]) type = @"classic";
+            else if ([ext isEqualToString:@"hshader"]) type = @"horizon";
+            else continue;
+        }
+        NSDictionary *entry = @{@"name": name, @"type": type, @"size": @(XYCLDirectorySize(path))};
+        if ([type isEqualToString:@"horizon"]) [horizon addObject:entry];
+        else [classic addObject:entry];
+    }
+    NSSortDescriptor *sort = [NSSortDescriptor sortDescriptorWithKey:@"name" ascending:YES selector:@selector(localizedCaseInsensitiveCompare:)];
+    NSMutableArray *items = [NSMutableArray arrayWithArray:[horizon sortedArrayUsingDescriptors:@[sort]]];
+    [items addObjectsFromArray:[classic sortedArrayUsingDescriptors:@[sort]]];
+    return items;
+}
+
+static NSString *XYCLReadShaderPackSelection(void) {
+    NSString *text = [NSString stringWithContentsOfFile:XYCLGraphicsConfigPath() encoding:NSUTF8StringEncoding error:nil] ?: @"";
+    for (NSString *rawLine in [text componentsSeparatedByString:@"\n"]) {
+        NSString *line = [rawLine hasSuffix:@"\r"] ? [rawLine substringToIndex:rawLine.length - 1] : rawLine;
+        NSString *trimmed = [line stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceCharacterSet];
+        if ([trimmed hasPrefix:@"pickedShaderPack:"]) {
+            return [[trimmed substringFromIndex:@"pickedShaderPack:".length] stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceCharacterSet] ?: @"";
+        }
+    }
+    return @"";
+}
+
+static BOOL XYCLWriteShaderPackSelection(NSString *value) {
+    NSString *path = XYCLGraphicsConfigPath();
+    NSFileManager *fm = NSFileManager.defaultManager;
+    NSError *error = nil;
+    if (![fm createDirectoryAtPath:path.stringByDeletingLastPathComponent withIntermediateDirectories:YES attributes:nil error:&error]) return NO;
+    NSString *text = [NSString stringWithContentsOfFile:path encoding:NSUTF8StringEncoding error:nil] ?: @"";
+    BOOL crlf = [text containsString:@"\r\n"];
+    NSArray *rawLines = text.length ? [text componentsSeparatedByString:@"\n"] : @[];
+    NSMutableArray *out = [NSMutableArray array];
+    BOOL replaced = NO;
+    BOOL endsWithNewline = [text hasSuffix:@"\n"];
+    for (NSUInteger index = 0; index < rawLines.count; index++) {
+        NSString *raw = rawLines[index];
+        if (index + 1 == rawLines.count && endsWithNewline && raw.length == 0) continue;
+        NSString *core = [raw hasSuffix:@"\r"] ? [raw substringToIndex:raw.length - 1] : raw;
+        NSString *trimmed = [core stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceCharacterSet];
+        if ([trimmed hasPrefix:@"pickedShaderPack:"]) {
+            if (!replaced) {
+                NSString *line = [@"pickedShaderPack:" stringByAppendingString:value ?: @""];
+                [out addObject:crlf ? [line stringByAppendingString:@"\r"] : line];
+                replaced = YES;
+            }
+            continue;
+        }
+        [out addObject:raw];
+    }
+    if (!replaced) {
+        NSString *line = [@"pickedShaderPack:" stringByAppendingString:value ?: @""];
+        [out addObject:crlf ? [line stringByAppendingString:@"\r"] : line];
+    }
+    NSString *result = [[out componentsJoinedByString:@"\n"] stringByAppendingString:@"\n"];
+    return [result writeToFile:path atomically:YES encoding:NSUTF8StringEncoding error:nil];
 }
 
 @implementation XYCLBridge
@@ -898,6 +1018,7 @@ static NSString *XYCLSoundURL(NSString *name) {
         self.pendingBackgroundKind = kind.length ? kind : @"img";
         self.pendingSkinPick = NO;
         self.pendingControlPick = NO;
+        self.pendingShaderPick = NO;
         UIDocumentPickerViewController *picker = [[UIDocumentPickerViewController alloc] initForOpeningContentTypes:@[UTTypeImage, UTTypeMovie] asCopy:YES];
         picker.delegate = self;
         picker.allowsMultipleSelection = NO;
@@ -916,6 +1037,7 @@ static NSString *XYCLSoundURL(NSString *name) {
         self.pendingSkinPick = YES;
         self.pendingBackgroundKind = nil;
         self.pendingControlPick = NO;
+        self.pendingShaderPick = NO;
         UIDocumentPickerViewController *picker = [[UIDocumentPickerViewController alloc] initForOpeningContentTypes:@[UTTypePNG] asCopy:YES];
         picker.delegate = self;
         picker.allowsMultipleSelection = NO;
@@ -934,6 +1056,7 @@ static NSString *XYCLSoundURL(NSString *name) {
         self.pendingSkinPick = NO;
         self.pendingBackgroundKind = nil;
         self.pendingControlPick = YES;
+        self.pendingShaderPick = NO;
         UIDocumentPickerViewController *picker = [[UIDocumentPickerViewController alloc] initForOpeningContentTypes:@[UTTypeJSON] asCopy:YES];
         picker.delegate = self;
         picker.allowsMultipleSelection = NO;
@@ -941,7 +1064,126 @@ static NSString *XYCLSoundURL(NSString *name) {
     });
 }
 
+- (NSString *)shaderPacksJSON {
+    NSString *selected = XYCLReadShaderPackSelection();
+    NSArray *items = XYCLScanShaderPacks();
+    BOOL found = selected.length == 0;
+    for (NSDictionary *item in items) {
+        if ([item[@"name"] isEqualToString:selected]) { found = YES; break; }
+    }
+    if (!found) selected = @"";
+    return XYCLJSONString(@{@"ok": @YES, @"selected": selected ?: @"", @"items": items}) ?: @"{}";
+}
+
+- (NSString *)setShaderPackNamed:(NSString *)rawName {
+    NSString *name = [rawName isKindOfClass:NSString.class] ? [rawName stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet] : @"";
+    if (name.length) {
+        BOOL exists = NO;
+        for (NSDictionary *item in XYCLScanShaderPacks()) {
+            if ([item[@"name"] isEqualToString:name]) { exists = YES; break; }
+        }
+        if (!exists) {
+            return XYCLJSONString(@{@"ok": @NO, @"err": @"找不到这个光影包"}) ?: @"{}";
+        }
+    }
+    if (!XYCLWriteShaderPackSelection(name)) {
+        return XYCLJSONString(@{@"ok": @NO, @"err": @"保存光影设置失败"}) ?: @"{}";
+    }
+    return XYCLJSONString(@{@"ok": @YES, @"selected": name ?: @""}) ?: @"{}";
+}
+
+- (NSString *)deleteShaderPackNamed:(NSString *)rawName {
+    NSString *name = [rawName isKindOfClass:NSString.class] ? rawName : @"";
+    if (!name.length || [name isEqualToString:@"."] || [name isEqualToString:@".."] ||
+        [name containsString:@"/"] || [name containsString:@"\\"] || ![name isEqualToString:name.lastPathComponent]) {
+        return XYCLJSONString(@{@"ok": @NO, @"err": @"光影包名称无效"}) ?: @"{}";
+    }
+    NSString *path = [XYCLShaderPacksDirectory() stringByAppendingPathComponent:name];
+    if (![NSFileManager.defaultManager fileExistsAtPath:path]) {
+        return XYCLJSONString(@{@"ok": @NO, @"err": @"找不到这个光影包"}) ?: @"{}";
+    }
+    NSError *error = nil;
+    if (![NSFileManager.defaultManager removeItemAtPath:path error:&error]) {
+        return XYCLJSONString(@{@"ok": @NO, @"err": error.localizedDescription ?: @"删除光影包失败"}) ?: @"{}";
+    }
+    if ([XYCLReadShaderPackSelection() isEqualToString:name]) XYCLWriteShaderPackSelection(@"");
+    return XYCLJSONString(@{@"ok": @YES, @"selected": @""}) ?: @"{}";
+}
+
+- (BOOL)copyShaderPackFromPath:(NSString *)sourcePath fileName:(NSString **)outName error:(NSString **)outError {
+    NSFileManager *fm = NSFileManager.defaultManager;
+    BOOL isDir = NO;
+    if (!sourcePath.length || ![fm fileExistsAtPath:sourcePath isDirectory:&isDir] || isDir) {
+        if (outError) *outError = @"找不到这个文件";
+        return NO;
+    }
+    NSString *name = sourcePath.lastPathComponent;
+    NSString *ext = name.pathExtension.lowercaseString;
+    if (!([ext isEqualToString:@"zip"] || [ext isEqualToString:@"hshader"])) {
+        if (outError) *outError = @"只支持 .zip 或 .hshader 光影包";
+        return NO;
+    }
+    if ([ext isEqualToString:@"zip"]) {
+        NSFileHandle *handle = [NSFileHandle fileHandleForReadingAtPath:sourcePath];
+        NSData *head = [handle readDataOfLength:2];
+        [handle closeFile];
+        if (head.length < 2 || !(head.bytes[0] == 'P' && head.bytes[1] == 'K')) {
+            if (outError) *outError = @"不是有效的 .zip 光影包";
+            return NO;
+        }
+    }
+    NSString *root = XYCLShaderPacksDirectory();
+    NSError *error = nil;
+    if (![fm createDirectoryAtPath:root withIntermediateDirectories:YES attributes:nil error:&error]) {
+        if (outError) *outError = error.localizedDescription ?: @"无法创建光影包目录";
+        return NO;
+    }
+    NSString *target = [root stringByAppendingPathComponent:name];
+    if ([fm fileExistsAtPath:target]) {
+        if (outError) *outError = [NSString stringWithFormat:@"已存在同名光影包：%@", name];
+        return NO;
+    }
+    if (![fm copyItemAtPath:sourcePath toPath:target error:&error]) {
+        if (outError) *outError = error.localizedDescription ?: @"复制光影包失败";
+        return NO;
+    }
+    if (outName) *outName = name;
+    return YES;
+}
+
+- (void)pickShaderPack {
+    dispatch_async(dispatch_get_main_queue(), ^{
+        UIViewController *presenter = [self topPresenter];
+        if (!presenter) {
+            NSString *js = @"window.xyOnShaderPicked && window.xyOnShaderPicked(false, '无法打开系统文件选择器', '');";
+            [self.controller evalJS:js];
+            return;
+        }
+        self.pendingSkinPick = NO;
+        self.pendingControlPick = NO;
+        self.pendingBackgroundKind = nil;
+        self.pendingShaderPick = YES;
+        UTType *hshader = [UTType typeWithFilenameExtension:@"hshader"] ?: UTTypeData;
+        UIDocumentPickerViewController *picker = [[UIDocumentPickerViewController alloc] initForOpeningContentTypes:@[UTTypeZIP, hshader] asCopy:YES];
+        picker.delegate = self;
+        picker.allowsMultipleSelection = NO;
+        [presenter presentViewController:picker animated:YES completion:nil];
+    });
+}
+
 - (void)documentPicker:(UIDocumentPickerViewController *)controller didPickDocumentsAtURLs:(NSArray<NSURL *> *)urls {
+    if (self.pendingShaderPick) {
+        self.pendingShaderPick = NO;
+        NSURL *source = urls.firstObject;
+        NSString *name = nil;
+        NSString *error = nil;
+        BOOL ok = source ? [self copyShaderPackFromPath:source.path fileName:&name error:&error] : NO;
+        if (!source) error = @"找不到这个文件";
+        NSString *message = ok ? @"" : (error ?: @"导入失败");
+        NSString *js = [NSString stringWithFormat:@"window.xyOnShaderPicked && window.xyOnShaderPicked(%@, %@, %@);", ok ? @"true" : @"false", XYCLJSArg(message), XYCLJSArg(name ?: @"")];
+        dispatch_async(dispatch_get_main_queue(), ^{ [self.controller evalJS:js]; });
+        return;
+    }
     if (self.pendingControlPick) {
         self.pendingControlPick = NO;
         NSURL *source = urls.firstObject;
@@ -985,6 +1227,12 @@ static NSString *XYCLSoundURL(NSString *name) {
 
 - (void)documentPickerWasCancelled:(UIDocumentPickerViewController *)controller {
     self.pendingBackgroundKind = nil;
+    if (self.pendingShaderPick) {
+        self.pendingShaderPick = NO;
+        NSString *js = @"window.xyOnShaderPicked && window.xyOnShaderPicked(false, '', '');";
+        dispatch_async(dispatch_get_main_queue(), ^{ [self.controller evalJS:js]; });
+        return;
+    }
     if (self.pendingControlPick) {
         self.pendingControlPick = NO;
         NSString *js = @"window.xyOnControlLayoutPicked && window.xyOnControlLayoutPicked(false, '');";
@@ -1190,6 +1438,13 @@ static NSString *XYCLSoundURL(NSString *name) {
     if ([method isEqualToString:@"importControlPath"]) {
         return @(XYCLControlsImportLayoutFromPath(XYCLStringArg(arguments, 0)));
     }
+    if ([method isEqualToString:@"listShaderPacks"]) return [self shaderPacksJSON];
+    if ([method isEqualToString:@"setShaderPack"]) return [self setShaderPackNamed:XYCLStringArg(arguments, 0)];
+    if ([method isEqualToString:@"deleteShaderPack"]) return [self deleteShaderPackNamed:XYCLStringArg(arguments, 0)];
+    if ([method isEqualToString:@"pickShaderPack"]) {
+        [self pickShaderPack];
+        return nil;
+    }
     if ([method isEqualToString:@"getModVersions"]) {
         id seq = XYCLArg(arguments, 2);
         NSString *loader = XYCLStringArg(arguments, 1);
@@ -1330,7 +1585,7 @@ static NSString *XYCLSoundURL(NSString *name) {
     }
     if ([method isEqualToString:@"getAppVersion"]) {
         NSString *version = [NSBundle.mainBundle objectForInfoDictionaryKey:@"CFBundleShortVersionString"];
-        return version.length ? version : @"0.00.3";
+        return version.length ? version : @"0.00.4";
     }
     if ([method isEqualToString:@"getSystemLang"]) {
         NSString *language = NSLocale.preferredLanguages.firstObject ?: @"";

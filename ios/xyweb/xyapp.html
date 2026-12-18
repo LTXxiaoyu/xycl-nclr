@@ -218,33 +218,61 @@ body.dark-mode .custom-select-list,body.dark-mode .dl-list,body.dark-mode .acc-l
 .sidebar-icon{width:28px;height:28px;margin-bottom:8px;}
 .sidebar-text{font-size:12px;line-height:1.2;}
 }
-#xyCtrlEditor{position:fixed;inset:0;z-index:10000;background:#141414;display:none;flex-direction:column;color:var(--text);}
-#xyCtrlEditor.show{display:flex;}
-.xyc-top{display:flex;align-items:center;gap:10px;padding:10px 16px;background:#1b1b1b;border-bottom:1px solid #2b2b2b;flex:0 0 auto;}
-.xyc-title{font-size:16px;font-weight:bold;margin-right:auto;}
-.xyc-dirty{font-size:12px;color:#f6ad55;min-width:52px;text-align:right;}
-.xyc-btn{background:#2a2a2a;color:#e5e5e5;border:1px solid #3a3a3a;border-radius:8px;padding:8px 12px;font-size:13px;cursor:pointer;white-space:nowrap;}
+#xyCtrlEditor{position:fixed;inset:0;z-index:10000;background:#151515;display:none;overflow:hidden;color:var(--text);}
+#xyCtrlEditor.show{display:block;}
+#xycBg{position:absolute;inset:0;overflow:hidden;background:#1d1f22;}
+#xycBg img,#xycBg video{width:100%;height:100%;object-fit:cover;display:block;}
+#xycCanvas{position:absolute;inset:0;touch-action:none;user-select:none;-webkit-user-select:none;overflow:hidden;}
+.xyc-topbar{position:absolute;top:14px;left:0;right:0;z-index:20;display:flex;justify-content:center;align-items:center;gap:12px;pointer-events:none;}
+.xyc-topbar .xyc-btn{pointer-events:auto;min-width:112px;height:40px;padding:0 18px;font-size:13px;border-radius:6px;background:rgba(31,31,31,.9);border:1px solid #4a4a4a;color:#f0f0f0;}
+.xyc-topbar .xyc-btn.done{background:var(--primary);border-color:var(--primary);color:#0b1620;font-weight:bold;}
+.xyc-topbar .xyc-menu-btn{position:absolute;right:14px;top:0;min-width:40px;width:40px;padding:0;font-size:20px;line-height:1;}
+.xyc-item{position:absolute;box-sizing:border-box;border:2px solid rgba(255,255,255,.55);background:rgba(30,30,30,.35);border-radius:6px;cursor:move;touch-action:none;display:flex;align-items:center;justify-content:center;overflow:hidden;}
+.xyc-item.joystick{border-radius:50%;border:2px solid rgba(255,255,255,.65);background:rgba(255,255,255,.08);}
+.xyc-item.sel{border-color:#63b3ed;box-shadow:0 0 0 2px rgba(99,179,237,.45);}
+.xyc-label{font-size:12px;color:#f0f0f0;pointer-events:none;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:90%;text-shadow:0 1px 2px #000;}
+.xyc-handle{position:absolute;right:0;bottom:0;width:22px;height:22px;display:flex;align-items:flex-end;justify-content:flex-end;padding:0 3px 2px 0;font-size:11px;color:#e2e8f0;background:linear-gradient(135deg,transparent 48%,rgba(0,0,0,.45) 49%);cursor:nwse-resize;touch-action:none;}
+.xyc-action-row{position:fixed;z-index:30;display:none;gap:8px;transform:translateX(-50%);}
+.xyc-action-row.show{display:flex;}
+.xyc-action-row .xyc-btn{height:34px;padding:0 16px;border-radius:6px;font-size:12px;background:rgba(28,28,28,.92);}
+.xyc-action-row .xyc-btn.danger{background:rgba(110,35,35,.95);border-color:#8a3a3a;color:#ffd7d7;}
+.xyc-side-panel{position:absolute;top:0;bottom:0;width:min(340px,46vw);z-index:15;background:rgba(27,27,27,.97);overflow-y:auto;box-sizing:border-box;padding:66px 16px 20px;transition:transform .2s ease;display:none;}
+.xyc-side-panel.show{display:block;}
+.xyc-side-panel.right{right:0;left:auto;border-left:1px solid #333;transform:translateX(102%);}
+.xyc-side-panel.left{left:0;right:auto;border-right:1px solid #333;transform:translateX(-102%);}
+.xyc-side-panel.show.right,.xyc-side-panel.show.left{transform:translateX(0);}
+.xyc-btn{background:#2a2a2a;color:#e5e5e5;border:1px solid #3a3a3a;border-radius:6px;padding:8px 12px;font-size:13px;cursor:pointer;white-space:nowrap;}
 .xyc-btn.primary{background:var(--primary);color:#0b1620;border-color:var(--primary);font-weight:bold;}
 .xyc-btn.danger{background:#5a2020;border-color:#7a2a2a;color:#ffd7d7;}
 .xyc-btn.wide{width:100%;margin-top:8px;}
-.xyc-body{flex:1;min-height:0;display:flex;}
-.xyc-stage{flex:1;min-width:0;display:flex;align-items:center;justify-content:center;padding:12px;overflow:hidden;background:#101010;}
-#xycCanvas{position:relative;background:#1d1f22;border:1px solid #3a3a3a;border-radius:6px;overflow:hidden;touch-action:none;user-select:none;-webkit-user-select:none;}
-#xycSafe{position:absolute;border:1px dashed #63738a;pointer-events:none;box-sizing:border-box;}
-.xyc-hint{position:absolute;left:8px;bottom:6px;font-size:11px;color:#7d8da3;pointer-events:none;}
-.xyc-item{position:absolute;box-sizing:border-box;border:2px solid #4a5568;background:rgba(160,174,192,.12);border-radius:8px;cursor:move;touch-action:none;display:flex;align-items:center;justify-content:center;overflow:hidden;}
-.xyc-item.joystick{border-radius:50%;border-color:#63b3ed;background:rgba(99,179,237,.15);}
-.xyc-item.sel{border-color:#63b3ed;box-shadow:0 0 0 2px rgba(99,179,237,.35);}
-.xyc-label{font-size:11px;color:#e2e8f0;pointer-events:none;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:90%;text-shadow:0 1px 2px #000;}
-.xyc-handle{position:absolute;right:0;bottom:0;width:20px;height:20px;display:flex;align-items:flex-end;justify-content:flex-end;padding:0 2px 1px 0;font-size:12px;color:#cbd5e0;cursor:nwse-resize;touch-action:none;}
-.xyc-panel{width:320px;flex:0 0 320px;background:#1b1b1b;border-left:1px solid #2b2b2b;padding:12px 14px;overflow-y:auto;box-sizing:border-box;}
-@media (max-width:760px){.xyc-panel{width:230px;flex-basis:230px;}.xyc-top{padding:8px 10px;gap:6px;}.xyc-title{font-size:14px;}.xyc-btn{padding:6px 8px;font-size:12px;}}
-.xyc-lab{display:flex;flex-direction:column;gap:4px;font-size:12px;color:#a0aec0;margin-bottom:8px;}
-.xyc-inp,.xyc-sel{width:100%;box-sizing:border-box;background:#121212;color:#e5e5e5;border:1px solid #333;border-radius:6px;padding:7px 8px;font-size:13px;outline:none;}
-.xyc-grid2{display:grid;grid-template-columns:1fr 1fr;gap:8px;}
-.xyc-row{display:flex;align-items:center;gap:6px;font-size:13px;color:#d0d0d0;margin-bottom:8px;}
-.xyc-empty{font-size:12px;color:#8a97a8;line-height:1.7;padding:4px 0 10px;}
-.xyc-sec{font-size:12px;color:#718096;margin:12px 0 6px;border-top:1px solid #2b2b2b;padding-top:10px;}
+.xyc-field{margin-bottom:12px;}
+.xyc-field-label{font-size:12px;color:#a0aec0;margin-bottom:6px;}
+.xyc-subrow{display:flex;justify-content:space-between;align-items:center;font-size:12px;color:#d0d0d0;margin:8px 0 4px;}
+.xyc-inp{width:100%;box-sizing:border-box;background:#121212;color:#e5e5e5;border:1px solid #3a3a3a;border-radius:5px;padding:8px 9px;font-size:13px;outline:none;}
+.xyc-range{width:100%;margin:0;accent-color:#63b3ed;}
+.xyc-map-grid{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-bottom:8px;}
+.xyc-map-btn{min-height:42px;background:#222;color:#e0e0e0;border:1px solid #3c3c3c;border-radius:5px;font-size:12px;padding:6px 4px;cursor:pointer;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}
+.xyc-check{display:flex;align-items:center;gap:8px;font-size:13px;color:#e0e0e0;margin:10px 0;cursor:pointer;}
+.xyc-check input{accent-color:#63b3ed;width:16px;height:16px;}
+.xyc-sep{height:1px;background:#333;margin:12px 0;}
+.xyc-empty{font-size:12px;color:#8a97a8;padding:16px 4px;text-align:center;}
+.xyc-modal{position:fixed;inset:0;z-index:10010;display:none;align-items:center;justify-content:center;background:rgba(0,0,0,.55);}
+.xyc-modal.show{display:flex;}
+.xyc-modal-box{width:min(420px,86vw);max-height:72vh;background:#1f1f1f;border:1px solid #3c3c3c;border-radius:10px;display:flex;flex-direction:column;overflow:hidden;box-shadow:0 12px 40px rgba(0,0,0,.5);}
+.xyc-modal-title{padding:14px 16px;font-size:15px;font-weight:bold;border-bottom:1px solid #333;color:#f0f0f0;}
+.xyc-modal-title:empty{display:none;}
+.xyc-modal-body{padding:14px 16px;overflow-y:auto;color:#d6d6d6;font-size:13px;line-height:1.6;}
+.xyc-modal-body:empty{display:none;}
+.xyc-modal-input{width:100%;box-sizing:border-box;background:#121212;color:#e5e5e5;border:1px solid #3a3a3a;border-radius:5px;padding:9px 10px;font-size:13px;outline:none;}
+.xyc-modal-btns{display:flex;justify-content:flex-end;gap:8px;padding:10px 16px 14px;flex-wrap:wrap;}
+.xyc-modal-btns .xyc-btn{min-width:72px;}
+.xyc-pick-list{display:flex;flex-direction:column;gap:2px;}
+.xyc-pick-item{display:flex;justify-content:space-between;align-items:center;gap:10px;width:100%;box-sizing:border-box;background:transparent;border:0;border-bottom:1px solid #2d2d2d;color:#e5e5e5;padding:10px 6px;font-size:13px;text-align:left;cursor:pointer;}
+.xyc-pick-item:active,.xyc-pick-item:hover{background:#2a2a2a;}
+.xyc-pick-item b{font-weight:normal;color:#f0f0f0;}
+.xyc-pick-item span{font-size:12px;color:#8fa0b5;text-align:right;}
+.xyc-list-row{display:flex;align-items:center;gap:8px;padding:9px 10px;border-bottom:1px solid #2c2c2c;}
+
 
 .setting-note{font-size:12px;color:#e53e3e;font-weight:bold;margin-top:10px;}
 .dl-scroll{max-height:180px;overflow-y:auto;}
@@ -1212,6 +1240,15 @@ body.has-bg.dark-mode .mp-ip{background:rgba(20,20,20,.3);}}
 </div>
 </div>
 <div class="settings-card">
+<div class="setting-header"><div class="setting-title" data-zh="光影包" data-en="Shader Packs">光影包</div></div>
+<div id="shaderList" style="font-size:12px;color:var(--text-light);margin-bottom:8px;"></div>
+<div class="bg-btn-row">
+<button class="reset-btn" onclick="importShaderPack()" data-zh="导入光影包" data-en="Import Shader Pack">导入光影包</button>
+<button class="reset-btn" onclick="loadShaderPacks()" data-zh="刷新" data-en="Refresh">刷新</button>
+</div>
+<div style="font-size:11.5px;color:var(--text-light);margin-top:8px;line-height:1.55;" data-zh="支持 OptiFine/Iris 光影包（.zip）和 Horizon 光影包（.hshader）。导入后在这里点启用，或在游戏里 选项 → Horizon Settings → Shader Packs 选择。" data-en="Supports OptiFine/Iris shader packs (.zip) and Horizon shader packs (.hshader). Enable one here or choose it in Options > Horizon Settings > Shader Packs.">支持 OptiFine/Iris 光影包（.zip）和 Horizon 光影包（.hshader）。导入后在这里点启用，或在游戏里 选项 → Horizon Settings → Shader Packs 选择。</div>
+</div>
+<div class="settings-card">
 <div class="setting-header"><div class="setting-title" data-zh="自定义背景" data-en="Custom Background">自定义背景</div></div>
 <div class="bg-btn-row">
 <button class="reset-btn" onclick="openBgPick()" data-zh="选择图片" data-en="Pick Image">选择图片</button>
@@ -1294,7 +1331,7 @@ body.has-bg.dark-mode .mp-ip{background:rgba(20,20,20,.3);}}
 <div class="settings-card">
 <div class="setting-header">
 <div class="setting-title" data-zh="关于 XYCL启动器" data-en="About XYCL Launcher">关于 XYCL启动器</div>
-<div class="setting-value-group"><span id="aboutVersionText" style="font-size:14px;font-weight:bold;color:var(--primary);">V0.00.3</span></div>
+<div class="setting-value-group"><span id="aboutVersionText" style="font-size:14px;font-weight:bold;color:var(--primary);">V0.00.4</span></div>
 </div>
 <div style="display:flex;gap:10px;margin-top:10px;">
 <button class="check-update-btn" style="flex:1;" onclick="openUpdatePrefs()" data-zh="更新" data-en="Updates">更新</button>
@@ -1373,24 +1410,23 @@ body.has-bg.dark-mode .mp-ip{background:rgba(20,20,20,.3);}}
 </div>
 
 <div id="xyCtrlEditor">
-<div class="xyc-top">
-<button class="xyc-btn" id="xycClose">返回</button>
-<div class="xyc-title">键位布局</div>
-<span class="xyc-dirty" id="xycDirty">已保存</span>
-<button class="xyc-btn primary" id="xycSave">保存布局</button>
+<div id="xycBg"></div>
+<div id="xycCanvas"></div>
+<div class="xyc-topbar">
+<button class="xyc-btn" id="xycAdd">添加新的按键</button>
+<button class="xyc-btn done" id="xycDone">完成</button>
+<button class="xyc-btn xyc-menu-btn" id="xycMenu">⋮</button>
 </div>
-<div class="xyc-body">
-<div class="xyc-stage" id="xycStage">
-<div id="xycCanvas"><div id="xycSafe"></div><div class="xyc-hint">拖动按键调整位置，拖右下角调整大小</div></div>
+<div class="xyc-action-row" id="xycActionRow">
+<button class="xyc-btn danger" id="xycDelBtn">删除</button>
+<button class="xyc-btn danger" id="xycCloneBtn">复制</button>
 </div>
-<div class="xyc-panel">
-<div class="xyc-lab">布局<select id="xycLayoutSel" class="xyc-sel"></select></div>
-<div style="display:flex;gap:6px;margin-bottom:10px;"><button class="xyc-btn" id="xycLoad" style="flex:1;">加载</button><button class="xyc-btn danger" id="xycDelLayout" style="flex:1;">删除布局</button></div>
-<div class="xyc-lab">布局名称（另存为新名称即可新建布局）<input id="xycLayoutName" class="xyc-inp" placeholder="例如 default.json"></div>
-<div style="display:flex;gap:6px;margin-bottom:10px;"><button class="xyc-btn" id="xycAdd" style="flex:1;">＋ 按键</button><button class="xyc-btn" id="xycImport" style="flex:1;">导入</button><button class="xyc-btn" id="xycExport" style="flex:1;">导出</button></div>
-<button class="xyc-btn" id="xycReset" style="width:100%;margin-bottom:10px;">恢复默认键位</button>
-<div class="xyc-sec">按键属性</div>
-<div id="xycProps"></div>
+<div class="xyc-side-panel" id="xycPanel"></div>
+<div class="xyc-modal" id="xycModal">
+<div class="xyc-modal-box">
+<div class="xyc-modal-title" id="xycModalTitle"></div>
+<div class="xyc-modal-body" id="xycModalBody"></div>
+<div class="xyc-modal-btns" id="xycModalBtns"></div>
 </div>
 </div>
 </div>
@@ -2709,22 +2745,43 @@ function pickMvLoader(v){
   loadMvGameVersions(mvType==="mod"?v:"");
 }
 
-var xyc = {open:false,ready:false,name:'',layouts:[],screen:null,controls:[],joysticks:[],sel:null,dirty:false,uid:1,drag:null,deleted:[]};
-var XYC_KEYS = [
-{c:-3,n:'鼠标左键'},{c:-4,n:'鼠标右键'},{c:-6,n:'鼠标中键'},{c:-1,n:'键盘'},{c:-2,n:'菜单'},
-{c:256,n:'Esc'},{c:257,n:'Enter'},{c:258,n:'Tab'},{c:259,n:'Backspace'},{c:32,n:'空格'},
-{c:340,n:'左Shift'},{c:341,n:'左Ctrl'},{c:342,n:'左Alt'},{c:344,n:'右Shift'},{c:345,n:'右Ctrl'},
-{c:84,n:'T 聊天'},{c:69,n:'E 背包'},{c:81,n:'Q 丢弃'},{c:87,n:'W'},{c:65,n:'A'},{c:83,n:'S'},{c:68,n:'D'},
-{c:292,n:'F3 调试'},{c:293,n:'F4'},{c:294,n:'F5 视角'},{c:262,n:'方向右'},{c:263,n:'方向左'},{c:264,n:'方向下'},{c:265,n:'方向上'},
-{c:268,n:'Home'},{c:269,n:'End'},{c:266,n:'PageUp'},{c:267,n:'PageDown'}
-];
-(function(){for(var c=48;c<=57;c++)XYC_KEYS.push({c:c,n:String.fromCharCode(c)});for(var a=65;a<=90;a++){if(a===65||a===68||a===69||a===81||a===83||a===84||a===87)continue;XYC_KEYS.push({c:a,n:String.fromCharCode(a)});}})();
-function xycKeyLabel(code){for(var i=0;i<XYC_KEYS.length;i++)if(XYC_KEYS[i].c===code)return XYC_KEYS[i].n;return code?('键 '+code):'无';}
-function xycKeyOptions(sel){
-var h='<option value="0">无</option>',found=false;
-for(var i=0;i<XYC_KEYS.length;i++){var k=XYC_KEYS[i];if(k.c===sel)found=true;h+='<option value="'+k.c+'"'+(k.c===sel?' selected':'')+'>'+escAttr(k.n)+'</option>';}
-if(sel&&!found)h+='<option value="'+sel+'" selected>键 '+sel+'</option>';
-return h;
+var xyc = {open:false,ready:false,name:'',current:'',layouts:[],screen:null,controls:[],joysticks:[],sel:null,dirty:false,uid:1,drag:null,deleted:[],deletedJoysticks:[],panel:null};
+function xycT(zh,en){return (typeof currentLang!=='undefined'&&currentLang==='en')?en:zh;}
+var XYC_KEYS = (function(){
+var a=[];
+function add(c,n,l){a.push({c:c,n:n,l:l||''});}
+add(-9,'SPECIAL_MENU','游戏菜单');add(-8,'SPECIAL_SCROLLDOWN','滚轮 向下');add(-7,'SPECIAL_SCROLLUP','滚轮 向上');add(-6,'SPECIAL_MID','鼠标中键');add(-5,'SPECIAL_Mouse','虚拟鼠标（触控板）');add(-4,'SPECIAL_SEC','鼠标右键');add(-3,'SPECIAL_PRI','鼠标左键');add(-2,'SPECIAL_GUI','显示 / 隐藏所有按键');add(-1,'SPECIAL_Keyboard','打开系统键盘');
+add(3,'POUND');add(32,'SPACE','空格（跳跃）');add(39,'APOSTROPHE');add(44,'COMMA');add(45,'MINUS');add(46,'PERIOD');add(47,'SLASH');add(59,'SEMICOLON');add(61,'EQUAL');add(91,'LEFT_BRACKET');add(92,'BACKSLASH');add(93,'RIGHT_BRACKET');add(96,'GRAVE_ACCENT');
+for(var d=48;d<=57;d++)add(d,String.fromCharCode(d));
+for(var c=65;c<=90;c++)add(c,String.fromCharCode(c));
+add(256,'ESC','ESC');add(257,'ENTER');add(258,'Tab','Tab');add(259,'BACKSPACE');add(260,'INSERT');add(261,'DELETE');add(262,'RIGHT','方向右');add(263,'LEFT','方向左');add(264,'DOWN','方向下');add(265,'UP','方向上');add(266,'PAGE_UP','PageUp');add(267,'PAGE_DOWN','PageDown');add(268,'HOME','Home');add(269,'END','End');add(280,'CAPS_LOCK');add(281,'SCROLL_LOCK');add(282,'NUM_LOCK');add(283,'PRINT_SCREEN');add(284,'PAUSE');
+for(var f=290;f<=314;f++)add(f,'F'+(f-289));
+add(340,'LEFT_SHIFT','左Shift');add(341,'LEFT_CONTROL','左Ctrl');add(342,'LEFT_ALT','左Alt');add(343,'LEFT_SUPER');add(344,'RIGHT_SHIFT','右Shift');add(345,'RIGHT_CONTROL','右Ctrl');add(346,'RIGHT_ALT','右Alt');add(347,'RIGHT_SUPER');add(348,'MENU');
+return a;
+})();
+function xycFindKey(code){for(var i=0;i<XYC_KEYS.length;i++)if(XYC_KEYS[i].c===code)return XYC_KEYS[i];return null;}
+function xycKeyLabel(code){
+if(!code)return xycT('未设置','Unset');
+if(code===-1)return xycT('打开系统键盘','Open keyboard');
+if(code===-2)return xycT('显示 / 隐藏所有按键','Show / hide controls');
+if(code===-3)return xycT('鼠标左键','Mouse left');
+if(code===-4)return xycT('鼠标右键','Mouse right');
+if(code===-5)return xycT('虚拟鼠标（触控板）','Virtual mouse (touchpad)');
+if(code===-6)return xycT('鼠标中键','Mouse middle');
+if(code===-7)return xycT('滚轮 向上','Scroll up');
+if(code===-8)return xycT('滚轮 向下','Scroll down');
+if(code===-9)return xycT('游戏菜单','Game menu');
+if(code===256)return 'ESC';
+if(code===258)return 'Tab';
+if(code===32)return xycT('空格（跳跃）','Space (Jump)');
+if(code===69)return xycT('背包','Inventory');
+if(code===84)return xycT('聊天','Chat');
+if(code===81)return xycT('丢弃','Drop');
+if(code===340)return xycT('下蹲','Sneak');
+if(code===341)return xycT('疾跑','Sprint');
+var k=xycFindKey(code);
+if(k)return (currentLang==='en')?k.n:(k.l||k.n);
+return xycT('键 ','Key ')+code;
 }
 function xycPadKeys(keys){var a=(keys||[]).slice(0,4);while(a.length<4)a.push(0);return a;}
 function xycParseState(raw){
@@ -2736,138 +2793,341 @@ for(var i=0;i<xyc.controls.length;i++)if(xyc.controls[i].uid===uid)return {it:xy
 for(var j=0;j<xyc.joysticks.length;j++)if(xyc.joysticks[j].uid===uid)return {it:xyc.joysticks[j],type:'j'};
 return null;
 }
-function xycDirty(){var el=document.getElementById('xycDirty');if(el)el.textContent=xyc.dirty?'● 未保存':'已保存';}
+function xycDirty(){xyc.dirty=true;}
 function xycLoadState(raw){
 var s=xycParseState(raw);if(!s.ok){showToast(s.err||'键位布局加载失败','error');return false;}
-xyc.name=s.name||'default.json';xyc.layouts=s.layouts||[];xyc.screen=s.screen||null;xyc.controls=[];xyc.joysticks=[];xyc.sel=null;xyc.uid=1;xyc.dirty=false;xyc.deleted=[];
+xyc.name=s.name||'default.json';xyc.current=s.current||xyc.name;xyc.layouts=(s.layouts||[]).slice();if(xyc.layouts.indexOf(xyc.name)<0)xyc.layouts.push(xyc.name);
+xyc.screen=s.screen||null;xyc.controls=[];xyc.joysticks=[];xyc.sel=null;xyc.uid=1;xyc.dirty=false;xyc.deleted=[];xyc.deletedJoysticks=[];xyc.drag=null;
 var cs=s.controls||[];for(var i=0;i<cs.length;i++){var c=cs[i];xyc.controls.push({uid:xyc.uid++,i:c.i,x:Number(c.x),y:Number(c.y),w:Number(c.width),h:Number(c.height),name:c.name||'',keys:xycPadKeys(c.keys),toggle:!!c.toggle,swipe:!!c.swipe,opacity:c.opacity==null?1:Number(c.opacity)});}
 var js=s.joysticks||[];for(var k=0;k<js.length;k++){var j=js[k];xyc.joysticks.push({uid:xyc.uid++,i:j.i,x:Number(j.x),y:Number(j.y),w:Number(j.width),h:Number(j.height),name:j.name||'移动'});}
-var ls=document.getElementById('xycLayoutSel');
-if(ls){ls.innerHTML='';var found=false;for(var l=0;l<xyc.layouts.length;l++){var n=xyc.layouts[l];if(n===xyc.name)found=true;var op=document.createElement('option');op.value=n;op.textContent=n;ls.appendChild(op);}if(!found){var op2=document.createElement('option');op2.value=xyc.name;op2.textContent=xyc.name;ls.appendChild(op2);}ls.value=xyc.name;}
-var nm=document.getElementById('xycLayoutName');if(nm)nm.value=xyc.name;
-xycDirty();
-if(document.getElementById('xycProps'))xycRenderProps();
+xycClosePanel();xycHideActionRow();
 return true;
 }
+function xycItemRect(it,cw,ch){var m=Math.min(cw,ch);return {l:it.x*cw-it.w*m/2,t:it.y*ch-it.h*m/2,w:it.w*m,h:it.h*m};}
 function xycClamp(it,cw,ch){
-if(!xyc.screen||cw<2||ch<2)return;
-var sc=xyc.screen,m=Math.min(cw,ch),sx=sc.safeX/sc.w*cw,sy=sc.safeY/sc.h*ch,sw=sc.safeW/sc.w*cw,sh=sc.safeH/sc.h*ch,hw=it.w*m/2,hh=it.h*m/2;
-var minX=sx+hw,maxX=sx+sw-hw;if(maxX<minX)it.x=(sx+sw/2)/cw;else it.x=Math.min(maxX,Math.max(minX,it.x*cw))/cw;
-var minY=sy+hh,maxY=sy+sh-hh;if(maxY<minY)it.y=(sy+sh/2)/ch;else it.y=Math.min(maxY,Math.max(minY,it.y*ch))/ch;
+if(cw<2||ch<2)return;var m=Math.min(cw,ch),hw=it.w*m/2,hh=it.h*m/2;
+var minX=hw/cw,maxX=1-hw/cw;if(maxX<minX)it.x=0.5;else it.x=Math.min(maxX,Math.max(minX,it.x));
+var minY=hh/ch,maxY=1-hh/ch;if(maxY<minY)it.y=0.5;else it.y=Math.min(maxY,Math.max(minY,it.y));
 }
 function xycPlace(el,it){
-var canvas=document.getElementById('xycCanvas');if(!canvas)return;var cw=canvas.clientWidth,ch=canvas.clientHeight,m=Math.min(cw,ch);
-el.style.left=(it.x*cw-it.w*m/2)+'px';el.style.top=(it.y*ch-it.h*m/2)+'px';el.style.width=(it.w*m)+'px';el.style.height=(it.h*m)+'px';
+var canvas=document.getElementById('xycCanvas');if(!canvas)return;var cw=canvas.clientWidth,ch=canvas.clientHeight;var r=xycItemRect(it,cw,ch);
+el.style.left=r.l+'px';el.style.top=r.t+'px';el.style.width=r.w+'px';el.style.height=r.h+'px';
+}
+function xycItemLabel(it,type){
+if(it.name)return it.name;
+if(type==='j')return xycT('移动','Move');
+var ks=xycPadKeys(it.keys).filter(function(k){return k;});
+if(ks.length)return ks.map(xycKeyLabel).join(' / ');
+return xycT('按键','Button');
 }
 function xycFit(){
 if(!xyc.open||!xyc.screen)return;
-var stage=document.getElementById('xycStage'),canvas=document.getElementById('xycCanvas');if(!stage||!canvas)return;
-var sw=Math.max(80,stage.clientWidth-24),sh=Math.max(80,stage.clientHeight-24),ratio=xyc.screen.w/xyc.screen.h,w=sw,h=w/ratio;
-if(h>sh){h=sh;w=h*ratio;}
-canvas.style.width=Math.floor(w)+'px';canvas.style.height=Math.floor(h)+'px';
-for(var i=0;i<xyc.controls.length;i++)xycClamp(xyc.controls[i],canvas.clientWidth,canvas.clientHeight);
-for(var j=0;j<xyc.joysticks.length;j++)xycClamp(xyc.joysticks[j],canvas.clientWidth,canvas.clientHeight);
-xycRenderCanvas();
+var canvas=document.getElementById('xycCanvas');if(!canvas)return;
+var cw=canvas.clientWidth,ch=canvas.clientHeight;if(cw<2||ch<2)return;
+for(var i=0;i<xyc.controls.length;i++)xycClamp(xyc.controls[i],cw,ch);
+for(var j=0;j<xyc.joysticks.length;j++)xycClamp(xyc.joysticks[j],cw,ch);
+xycRenderCanvas();xycUpdateActionRow();
 }
 function xycRenderCanvas(){
 var canvas=document.getElementById('xycCanvas');if(!canvas||!xyc.screen)return;var cw=canvas.clientWidth,ch=canvas.clientHeight;if(cw<2||ch<2)return;
-var sc=xyc.screen,safe=document.getElementById('xycSafe');
-if(safe){safe.style.left=(sc.safeX/sc.w*100)+'%';safe.style.top=(sc.safeY/sc.h*100)+'%';safe.style.width=(sc.safeW/sc.w*100)+'%';safe.style.height=(sc.safeH/sc.h*100)+'%';}
-var olds=canvas.querySelectorAll('.xyc-item');for(var z=0;z<olds.length;z++)olds[z].remove();
+canvas.innerHTML='';
 var all=[];for(var i=0;i<xyc.joysticks.length;i++)all.push({it:xyc.joysticks[i],type:'j'});for(var j=0;j<xyc.controls.length;j++)all.push({it:xyc.controls[j],type:'c'});
-for(var q=0;q<all.length;q++){var it=all[q].it,type=all[q].type,el=document.createElement('div');
+for(var q=0;q<all.length;q++){
+var it=all[q].it,type=all[q].type,el=document.createElement('div');
 el.className='xyc-item'+(type==='j'?' joystick':'')+(xyc.sel===it.uid?' sel':'');el.setAttribute('data-uid',String(it.uid));xycPlace(el,it);
 if(type==='c'&&it.opacity<1)el.style.opacity=String(it.opacity);
-var lb=document.createElement('span');lb.className='xyc-label';lb.textContent=type==='j'?'移动':(it.name||xycKeyLabel(it.keys[0]));el.appendChild(lb);
-var hd=document.createElement('span');hd.className='xyc-handle';hd.textContent='◢';el.appendChild(hd);canvas.appendChild(el);}
+var lb=document.createElement('span');lb.className='xyc-label';lb.textContent=xycItemLabel(it,type);el.appendChild(lb);
+var hd=document.createElement('span');hd.className='xyc-handle';hd.textContent='◢';el.appendChild(hd);canvas.appendChild(el);
 }
-function xycSelect(uid,light){
-xyc.sel=uid;
-if(light){var nodes=document.querySelectorAll('#xycCanvas .xyc-item');for(var i=0;i<nodes.length;i++)nodes[i].classList.toggle('sel',nodes[i].getAttribute('data-uid')===String(uid));}else xycRenderCanvas();
-xycRenderProps();
 }
-function xycUpdateLabel(it){var lb=document.querySelector('#xycCanvas .xyc-item[data-uid="'+it.uid+'"] .xyc-label');if(lb)lb.textContent=it.name||xycKeyLabel(it.keys[0]);}
-function xycRenderProps(){
-var box=document.getElementById('xycProps');if(!box)return;
-var info=xyc.sel?xycFindByUid(xyc.sel):null;
-if(!info){box.innerHTML='<div class="xyc-empty">未选中按键。点击画布上的按键进行编辑，或点“＋ 按键”添加。</div>';return;}
-var it=info.it;
-if(info.type==='j'){box.innerHTML='<div class="xyc-empty">已选中：移动摇杆。直接拖动可移动位置，拖右下角可调整大小（保持正方形）。</div>';return;}
-var h='<div class="xyc-lab">按键名称<input id="xycPName" class="xyc-inp" value="'+escAttr(it.name)+'"></div><div class="xyc-grid2">';
-for(var k=0;k<4;k++)h+='<label class="xyc-lab">键位 '+(k+1)+'<select id="xycPKey'+k+'" class="xyc-sel">'+xycKeyOptions(it.keys[k])+'</select></label>';
-h+='</div><label class="xyc-row"><input type="checkbox" id="xycPToggle"'+(it.toggle?' checked':'')+'> 切换模式（关闭=长按）</label>';
-h+='<label class="xyc-row"><input type="checkbox" id="xycPSwipe"'+(it.swipe?' checked':'')+'> 可滑动</label>';
-h+='<label class="xyc-lab">不透明度 <span id="xycPOpVal">'+it.opacity.toFixed(2)+'</span><input id="xycPOpacity" type="range" min="0.15" max="1" step="0.05" value="'+it.opacity+'"></label>';
-h+='<button class="xyc-btn danger wide" id="xycPDelete">删除这个按键</button>';
-box.innerHTML=h;
-var nameEl=document.getElementById('xycPName');if(nameEl)nameEl.addEventListener('input',function(){it.name=this.value;xyc.dirty=true;xycDirty();xycUpdateLabel(it);});
-for(var k2=0;k2<4;k2++){(function(idx){var sel=document.getElementById('xycPKey'+idx);if(!sel)return;sel.addEventListener('change',function(){it.keys[idx]=parseInt(this.value,10)||0;xyc.dirty=true;xycDirty();xycUpdateLabel(it);});})(k2);}
-var tg=document.getElementById('xycPToggle');if(tg)tg.addEventListener('change',function(){it.toggle=this.checked;xyc.dirty=true;xycDirty();});
-var sw=document.getElementById('xycPSwipe');if(sw)sw.addEventListener('change',function(){it.swipe=this.checked;xyc.dirty=true;xycDirty();});
-var op=document.getElementById('xycPOpacity');if(op)op.addEventListener('input',function(){it.opacity=parseFloat(this.value)||1;var v=document.getElementById('xycPOpVal');if(v)v.textContent=it.opacity.toFixed(2);var el=document.querySelector('#xycCanvas .xyc-item[data-uid="'+it.uid+'"]');if(el)el.style.opacity=it.opacity<1?String(it.opacity):'';xyc.dirty=true;xycDirty();});
-var del=document.getElementById('xycPDelete');if(del)del.addEventListener('click',function(){if(it.i>=0&&xyc.deleted.indexOf(it.i)<0)xyc.deleted.push(it.i);xyc.controls=xyc.controls.filter(function(c){return c.uid!==it.uid;});xyc.sel=null;xyc.dirty=true;xycDirty();xycRenderCanvas();xycRenderProps();});
+function xycUpdateLabel(it){
+var lb=document.querySelector('#xycCanvas .xyc-item[data-uid="'+it.uid+'"] .xyc-label');if(!lb)return;
+var info=xycFindByUid(it.uid);lb.textContent=xycItemLabel(it,info?info.type:'c');
+}
+function xycHideActionRow(){var row=document.getElementById('xycActionRow');if(row)row.classList.remove('show');}
+function xycUpdateActionRow(){
+var row=document.getElementById('xycActionRow'),canvas=document.getElementById('xycCanvas');if(!row)return;
+if(!xyc.open||!xyc.sel||!canvas||!xyc.screen){xycHideActionRow();return;}
+var info=xycFindByUid(xyc.sel);if(!info){xycHideActionRow();return;}
+var cw=canvas.clientWidth,ch=canvas.clientHeight;if(cw<2||ch<2)return;
+var r=xycItemRect(info.it,cw,ch),h=34,top=r.t-h-8;if(top<6)top=Math.min(ch-h-6,r.t+r.h+8);
+row.style.left=(r.l+r.w/2)+'px';row.style.top=Math.max(4,top)+'px';row.classList.add('show');
+}
+function xycShowModal(title,body,buttons){
+var modal=document.getElementById('xycModal');if(!modal)return;
+var t=document.getElementById('xycModalTitle'),b=document.getElementById('xycModalBody'),bs=document.getElementById('xycModalBtns');
+if(t)t.textContent=title||'';
+if(b){b.innerHTML='';if(typeof body==='string')b.innerHTML=body;else if(body)b.appendChild(body);}
+if(bs){bs.innerHTML='';(buttons||[]).forEach(function(cfg){var el=document.createElement('button');el.type='button';el.className='xyc-btn'+(cfg.primary?' primary':'');el.textContent=cfg.label;el.addEventListener('click',function(ev){ev.stopPropagation();if(cfg.onClick)cfg.onClick();});bs.appendChild(el);});}
+modal.classList.add('show');
+}
+function xycModalClose(){var m=document.getElementById('xycModal');if(m)m.classList.remove('show');}
+function xycConfirm(title,msg,okLabel,cancelLabel,onOk){
+var body=document.createElement('div');body.textContent=msg||'';
+xycShowModal(title,body,[{label:cancelLabel||xycT('取消','Cancel'),onClick:xycModalClose},{label:okLabel||xycT('确定','OK'),primary:true,onClick:onOk}]);
+}
+function xycClosePanel(){
+var p=document.getElementById('xycPanel');if(!p)return;xyc.panel=null;p.classList.remove('show');
+setTimeout(function(){if(!xyc.panel)p.innerHTML='';},220);
+}
+function xycOpenPanel(uid){
+var info=xycFindByUid(uid);if(!info)return;
+var it=info.it,isJ=info.type==='j';xyc.sel=uid;xyc.panel=uid;
+var panel=document.getElementById('xycPanel'),canvas=document.getElementById('xycCanvas');if(!panel||!canvas||!xyc.screen)return;
+var cw=canvas.clientWidth,ch=canvas.clientHeight,shorter=Math.min(xyc.screen.w,xyc.screen.h);
+var rect=xycItemRect(it,cw,ch),right=(rect.l+rect.w/2)<cw/2;
+var wDp=Math.max(12,Math.min(300,Math.round(it.w*shorter))),hDp=Math.max(12,Math.min(300,Math.round(it.h*shorter)));
+var h='';
+if(!isJ)h+='<div class="xyc-field"><div class="xyc-field-label">'+xycT('名称','Name')+'</div><input id="xycPName" class="xyc-inp" value="'+escAttr(it.name)+'" placeholder="'+xycT('按钮名称','Button name')+'"></div>';
+h+='<div class="xyc-field"><div class="xyc-subrow"><span>'+xycT('大小','Size')+'</span><span id="xycPSizeVal">'+wDp+'dp</span></div><input id="xycPSize" class="xyc-range" type="range" min="12" max="300" step="1" value="'+wDp+'"></div>';
+h+='<div class="xyc-field"><div class="xyc-subrow"><span>'+xycT('宽','Width')+'</span><span id="xycPWidthVal">'+wDp+'dp</span></div><input id="xycPWidth" class="xyc-range" type="range" min="12" max="300" step="1" value="'+wDp+'"><div class="xyc-subrow"><span>'+xycT('高','Height')+'</span><span id="xycPHeightVal">'+hDp+'dp</span></div><input id="xycPHeight" class="xyc-range" type="range" min="12" max="300" step="1" value="'+hDp+'"></div>';
+if(!isJ){
+h+='<div class="xyc-field"><div class="xyc-field-label">'+xycT('映射','Mapping')+'</div><div class="xyc-map-grid">';
+for(var k=0;k<4;k++)h+='<button type="button" class="xyc-map-btn" id="xycPMap'+k+'">'+escAttr(xycKeyLabel(it.keys[k]))+'</button>';
+h+='</div></div>';
+h+='<label class="xyc-check"><input type="checkbox" id="xycPToggle"'+(it.toggle?' checked':'')+'> '+xycT('切换触发','Toggleable')+'</label>';
+h+='<div class="xyc-field"><div class="xyc-subrow"><span>'+xycT('不透明度','Button Opacity')+'</span><span id="xycPOpVal">'+Math.round(it.opacity*100)+'%</span></div><input id="xycPOpacity" class="xyc-range" type="range" min="15" max="100" step="1" value="'+Math.round(it.opacity*100)+'"></div>';
+}
+panel.className='xyc-side-panel '+(right?'right':'left');panel.innerHTML=h;
+void panel.offsetWidth;panel.classList.add('show');
+function setDims(wdp,hdp){
+wdp=Math.max(12,Math.min(300,Math.round(wdp)));hdp=Math.max(12,Math.min(300,Math.round(hdp)));
+it.w=wdp/shorter;it.h=hdp/shorter;xycClamp(it,cw,ch);
+var sv=document.getElementById('xycPSizeVal');if(sv)sv.textContent=wdp+'dp';
+var wv=document.getElementById('xycPWidthVal');if(wv)wv.textContent=wdp+'dp';
+var hv=document.getElementById('xycPHeightVal');if(hv)hv.textContent=hdp+'dp';
+xycRenderCanvas();xycUpdateActionRow();xycDirty();
+}
+function syncSize(v){var s=document.getElementById('xycPSize');if(s)s.value=String(v);var w=document.getElementById('xycPWidth');if(w)w.value=String(v);var hh=document.getElementById('xycPHeight');if(hh)hh.value=String(v);}
+if(!isJ){
+var nm=document.getElementById('xycPName');
+if(nm)nm.addEventListener('input',function(){it.name=this.value;xycDirty();xycUpdateLabel(it);});
+for(var m=0;m<4;m++){(function(slot){var btn=document.getElementById('xycPMap'+slot);if(btn)btn.addEventListener('click',function(){xycOpenKeyPicker(slot);});})(m);}
+var tg=document.getElementById('xycPToggle');if(tg)tg.addEventListener('change',function(){it.toggle=this.checked;xycDirty();});
+var op=document.getElementById('xycPOpacity');if(op)op.addEventListener('input',function(){it.opacity=Math.min(1,Math.max(0.15,(parseFloat(this.value)||100)/100));var v=document.getElementById('xycPOpVal');if(v)v.textContent=Math.round(it.opacity*100)+'%';var el=document.querySelector('#xycCanvas .xyc-item[data-uid="'+it.uid+'"]');if(el)el.style.opacity=it.opacity<1?String(it.opacity):'';xycDirty();});
+}
+var ps=document.getElementById('xycPSize');if(ps)ps.addEventListener('input',function(){var d=parseFloat(this.value)||12;setDims(d,d);});
+var pw=document.getElementById('xycPWidth');if(pw)pw.addEventListener('input',function(){var d=parseFloat(this.value)||12;setDims(d,isJ?d:it.h*shorter);if(isJ){var hh=document.getElementById('xycPHeight');if(hh)hh.value=String(d);}});
+var ph=document.getElementById('xycPHeight');if(ph)ph.addEventListener('input',function(){var d=parseFloat(this.value)||12;setDims(isJ?d:it.w*shorter,d);if(isJ){var ww=document.getElementById('xycPWidth');if(ww)ww.value=String(d);}});
+xycUpdateActionRow();
+}
+function xycOpenKeyPicker(slot){
+var info=xycFindByUid(xyc.sel);if(!info||info.type!=='c')return;var it=info.it;
+var list=document.createElement('div');list.className='xyc-pick-list';
+function addRow(code,label){var b=document.createElement('button');b.type='button';b.className='xyc-pick-item';var t=document.createElement('b');t.textContent=label;b.appendChild(t);b.addEventListener('click',function(){it.keys[slot]=code;xycDirty();xycModalClose();xycRenderCanvas();xycUpdateActionRow();xycOpenPanel(it.uid);});list.appendChild(b);}
+addRow(0,xycT('未设置','Unset'));
+for(var i=0;i<XYC_KEYS.length;i++){var k=XYC_KEYS[i];addRow(k.c,(k.c<0)?((currentLang==='en')?k.n:k.l):((currentLang==='en')?k.n:(k.l?k.n+' · '+k.l:k.n)));}
+xycShowModal(xycT('选择按键','Select key'),list,[{label:xycT('取消','Cancel'),onClick:function(){xycModalClose();xycOpenPanel(it.uid);}}]);
+}
+function xycAddControl(){
+if(!xyc.open||!xyc.screen)return;var shorter=Math.min(xyc.screen.w,xyc.screen.h),dp=50/shorter;
+var it={uid:xyc.uid++,i:-1,x:0.5,y:0.5,w:dp,h:dp,name:'New',keys:[0,0,0,0],toggle:false,swipe:false,opacity:1};
+xyc.controls.push(it);xycDirty();xyc.sel=null;xycClosePanel();xycHideActionRow();xycRenderCanvas();
+}
+function xycAddJoystick(){
+if(!xyc.open||!xyc.screen)return;var shorter=Math.min(xyc.screen.w,xyc.screen.h),dp=160/shorter;
+var it={uid:xyc.uid++,i:-1,x:0.5,y:0.5,w:dp,h:dp,name:xycT('移动','Move')};
+xyc.joysticks.push(it);xycDirty();xyc.sel=null;xycClosePanel();xycHideActionRow();xycRenderCanvas();
+}
+function xycDeleteSelected(){
+var info=xyc.sel?xycFindByUid(xyc.sel):null;if(!info)return;
+if(info.type==='j'){if(info.it.i>=0&&xyc.deletedJoysticks.indexOf(info.it.i)<0)xyc.deletedJoysticks.push(info.it.i);xyc.joysticks=xyc.joysticks.filter(function(j){return j.uid!==info.it.uid;});}
+else{if(info.it.i>=0&&xyc.deleted.indexOf(info.it.i)<0)xyc.deleted.push(info.it.i);xyc.controls=xyc.controls.filter(function(c){return c.uid!==info.it.uid;});}
+xyc.sel=null;xycClosePanel();xycHideActionRow();xycDirty();xycRenderCanvas();
+}
+function xycCloneSelected(){
+var info=xyc.sel?xycFindByUid(xyc.sel):null;if(!info)return;var src=info.it,copy;
+if(info.type==='j'){copy={uid:xyc.uid++,i:-1,x:0.5,y:0.5,w:src.w,h:src.h,name:src.name};xyc.joysticks.push(copy);}
+else{copy={uid:xyc.uid++,i:-1,x:0.5,y:0.5,w:src.w,h:src.h,name:src.name,keys:xycPadKeys(src.keys),toggle:src.toggle,swipe:src.swipe,opacity:src.opacity};xyc.controls.push(copy);}
+xyc.sel=copy.uid;xycClosePanel();xycHideActionRow();xycDirty();xycRenderCanvas();xycUpdateActionRow();
+}
+function xycBuildPayload(target){
+var p={base:xyc.name,name:target,deleted:xyc.deleted.slice(),deletedJoysticks:xyc.deletedJoysticks.slice(),controls:[],joysticks:[]};
+for(var i=0;i<xyc.controls.length;i++){var c=xyc.controls[i];p.controls.push({i:(c.i==null?-1:c.i),x:c.x,y:c.y,w:c.w,h:c.h,name:c.name||'',keys:xycPadKeys(c.keys),toggle:!!c.toggle,swipe:!!c.swipe,opacity:(c.opacity==null?1:c.opacity)});}
+for(var j=0;j<xyc.joysticks.length;j++){var q=xyc.joysticks[j];p.joysticks.push({i:(q.i==null?-1:q.i),x:q.x,y:q.y,w:q.w,h:q.w,name:q.name||''});}
+return p;
+}
+function xycSaveTo(target){
+target=String(target||xyc.name||'default').trim();if(!target){showToast(xycT('请输入布局名称','Please enter a layout name'),'error');return false;}
+if(!/\.json$/i.test(target))target+='.json';
+try{
+var res=Android.saveControlLayout(JSON.stringify(xycBuildPayload(target)));
+var s=xycParseState(res);if(!s.ok){showToast(s.err||xycT('保存失败','Save failed'),'error');return false;}
+if(!xycLoadState(res))return false;xycFit();
+showToast(xycT('已保存：','Saved: ')+target,'complete');return true;
+}catch(e){showToast(xycT('保存失败：','Save failed: ')+e,'error');return false;}
+}
+function xycLayoutList(cb){
+var list=document.createElement('div');list.className='xyc-pick-list';
+var names=xyc.layouts.slice();if(xyc.name&&names.indexOf(xyc.name)<0)names.push(xyc.name);
+if(!names.length){list.innerHTML='<div class="xyc-empty">'+xycT('暂无布局','No layouts')+'</div>';return list;}
+for(var i=0;i<names.length;i++){
+(function(name){var b=document.createElement('button');b.type='button';b.className='xyc-pick-item';
+var t=document.createElement('b');t.textContent=name;b.appendChild(t);
+var sp=document.createElement('span');sp.textContent=(name===xyc.current?xycT('默认','Default'):(name===xyc.name?xycT('当前','Current'):''));b.appendChild(sp);
+if(name===xyc.current)b.style.color='var(--primary)';
+b.addEventListener('click',function(){cb(name);});list.appendChild(b);})(names[i]);
+}
+return list;
+}
+function xycLoadLayoutByName(name){
+try{var res=Android.getControlLayout(name);if(xycLoadState(res)){xycModalClose();xycFit();showToast(xycT('已加载：','Loaded: ')+name,'complete');}}catch(e){showToast(xycT('加载失败：','Load failed: ')+e,'error');}
+}
+function xycSetDefaultByName(name){
+try{var res=Android.useControlLayout(name);if(xycLoadState(res)){xycModalClose();xycFit();showToast(xycT('默认布局：','Default layout: ')+name,'complete');}}catch(e){showToast(xycT('设置失败：','Failed: ')+e,'error');}
+}
+function xycOpenLoadDialog(){xycShowModal(xycT('加载','Load'),xycLayoutList(xycLoadLayoutByName),[{label:xycT('取消','Cancel'),onClick:xycModalClose}]);}
+function xycOpenDefaultDialog(){xycShowModal(xycT('选择默认控制布局','Select default controlmap'),xycLayoutList(xycSetDefaultByName),[{label:xycT('取消','Cancel'),onClick:xycModalClose}]);}
+function xycOpenSaveDialog(exitAfter){
+var wrap=document.createElement('div');
+var inp=document.createElement('input');inp.type='text';inp.id='xycSaveName';inp.className='xyc-modal-input';inp.value=String(xyc.name||'default').replace(/\.json$/i,'');inp.placeholder=xycT('布局名称','Layout name');wrap.appendChild(inp);
+function doSave(){if(!inp.value.trim()){showToast(xycT('请输入布局名称','Please enter a layout name'),'error');return;}if(xycSaveTo(inp.value)){xycModalClose();if(exitAfter)xycExitEditor();}}
+var btns=[{label:xycT('取消','Cancel'),onClick:xycModalClose}];
+if(exitAfter)btns.push({label:xycT('保存并退出','Save and exit'),onClick:doSave});
+btns.push({label:xycT('确定','OK'),primary:true,onClick:doSave});
+xycShowModal(xycT('保存','Save'),wrap,btns);
+setTimeout(function(){try{inp.focus();}catch(e){}},60);
+}
+function xycExportLayout(){
+if(!xycSaveTo(xyc.name))return;
+try{Android.exportControls();showToast(xycT('正在导出布局…','Exporting layout...'),'complete');}catch(e){showToast(xycT('导出失败：','Export failed: ')+e,'error');}
+}
+function xycOpenMenu(){
+var list=document.createElement('div');list.className='xyc-pick-list';
+var items=[[xycT('添加按键','Add button'),xycAddControl],[xycT('添加摇杆','Add joystick'),xycAddJoystick],[xycT('加载','Load'),xycOpenLoadDialog],[xycT('保存','Save'),function(){xycOpenSaveDialog(false);}],[xycT('选择默认','Select default'),xycOpenDefaultDialog],[xycT('导出','Export'),xycExportLayout]];
+for(var i=0;i<items.length;i++){
+(function(label,fn){var b=document.createElement('button');b.type='button';b.className='xyc-pick-item';var t=document.createElement('b');t.textContent=label;b.appendChild(t);b.addEventListener('click',function(){xycModalClose();if(fn)fn();});list.appendChild(b);})(items[i][0],items[i][1]);
+}
+xycShowModal(xycT('键位布局','Controls'),list,[{label:xycT('取消','Cancel'),onClick:xycModalClose}]);
+}
+function xycOpenAddMenu(){
+xycShowModal(xycT('添加','Add'),'',[{label:xycT('按键','Button'),onClick:function(){xycModalClose();xycAddControl();}},{label:xycT('摇杆','Joystick'),onClick:function(){xycModalClose();xycAddJoystick();}},{label:xycT('取消','Cancel'),onClick:xycModalClose}]);
+}
+function xycApplyBg(){
+var bg=document.getElementById('xycBg');if(!bg)return;bg.innerHTML='';
+try{var st=(typeof loadBgState==='function')?loadBgState():null;if(typeof st==='string')st=parseJson(st,{});if(st&&st.path){if(st.kind==='video'){bg.innerHTML='<video src="'+escAttr(st.path)+'" autoplay muted loop playsinline style="width:100%;height:100%;object-fit:cover;display:block;"></video>';}else{bg.innerHTML='<img src="'+escAttr(st.path)+'" style="width:100%;height:100%;object-fit:cover;display:block;">';}}}catch(e){}
 }
 function xycPointerDown(e){
 if(e.button!==undefined&&e.button!==0)return;
-var t=e.target,item=t&&t.closest?t.closest('.xyc-item'):null;if(!item)return;
-var info=xycFindByUid(parseInt(item.getAttribute('data-uid'),10));if(!info)return;xycSelect(info.it.uid,true);
-var canvas=document.getElementById('xycCanvas'),r=canvas.getBoundingClientRect(),m=Math.min(r.width,r.height);if(r.width<2||m<2)return;
-xyc.drag={it:info.it,type:info.type,handle:!!(t.classList&&t.classList.contains('xyc-handle')),sx:e.clientX,sy:e.clientY,x:info.it.x,y:info.it.y,w:info.it.w,h:info.it.h,cw:r.width,ch:r.height,m:m,moved:false};
-e.preventDefault();
+var t=e.target,canvas=document.getElementById('xycCanvas');if(!canvas)return;
+var item=(t&&t.closest)?t.closest('.xyc-item'):null;
+if(!item){if(t===canvas){xyc.sel=null;xycClosePanel();xycHideActionRow();xycRenderCanvas();}return;}
+var info=xycFindByUid(parseInt(item.getAttribute('data-uid'),10));if(!info)return;
+xyc.sel=info.it.uid;xycRenderCanvas();
+var cw=canvas.clientWidth,ch=canvas.clientHeight;
+xyc.drag={it:info.it,type:info.type,resize:!!(t.classList&&t.classList.contains('xyc-handle')),sx:e.clientX,sy:e.clientY,x:info.it.x,y:info.it.y,w:info.it.w,h:info.it.h,cw:cw,ch:ch,moved:false};
+try{e.preventDefault();}catch(ex){}
 }
 function xycPointerMove(e){
-var d=xyc.drag;if(!d)return;var dx=e.clientX-d.sx,dy=e.clientY-d.sy;if(!d.moved&&Math.abs(dx)+Math.abs(dy)<3)return;d.moved=true;
-if(d.handle){
-if(d.type==='j'){var nw=Math.max(0.04,Math.min(0.5,d.w+(dx/d.m+dy/d.m)/2)),hw=nw*d.m/(2*d.cw),hh=nw*d.m/(2*d.ch);d.it.w=nw;d.it.h=nw;d.it.x=d.x+(nw-d.w)*d.m/(2*d.cw);d.it.y=d.y+(nw-d.w)*d.m/(2*d.ch);}
-else{var nw2=Math.max(0.02,Math.min(0.6,d.w+dx/d.m)),nh2=Math.max(0.02,Math.min(0.6,d.h+dy/d.m));d.it.w=nw2;d.it.h=nh2;d.it.x=d.x+(nw2-d.w)*d.m/(2*d.cw);d.it.y=d.y+(nh2-d.h)*d.m/(2*d.ch);}
+var d=xyc.drag;if(!d)return;var dx=e.clientX-d.sx,dy=e.clientY-d.sy;
+if(!d.moved&&Math.abs(dx)+Math.abs(dy)<8)return;
+if(!d.moved){d.moved=true;xycClosePanel();xycHideActionRow();}
+var m=Math.min(d.cw,d.ch);
+if(d.resize){
+if(d.type==='j'){var nw=Math.max(12/m,Math.min(300/m,(d.w+(dx+dy)/m)/2));d.it.w=nw;d.it.h=nw;d.it.x=d.x+(nw-d.w)*m/(2*d.cw);d.it.y=d.y+(nw-d.h)*m/(2*d.ch);}
+else{var nw2=Math.max(12/m,Math.min(300/m,d.w+dx/m)),nh2=Math.max(12/m,Math.min(300/m,d.h+dy/m));d.it.w=nw2;d.it.h=nh2;d.it.x=d.x+(nw2-d.w)*m/(2*d.cw);d.it.y=d.y+(nh2-d.h)*m/(2*d.ch);}
 }else{d.it.x=d.x+dx/d.cw;d.it.y=d.y+dy/d.ch;}
 xycClamp(d.it,d.cw,d.ch);
 var el=document.querySelector('#xycCanvas .xyc-item[data-uid="'+d.it.uid+'"]');if(el)xycPlace(el,d.it);
-e.preventDefault();
+try{e.preventDefault();}catch(ex){}
 }
-function xycPointerUp(){var d=xyc.drag;if(!d)return;xyc.drag=null;if(d.moved){xyc.dirty=true;xycDirty();xycRenderCanvas();xycRenderProps();}}
-function xycPayload(){
-var nm=document.getElementById('xycLayoutName'),target=nm&&nm.value.trim()?nm.value.trim():xyc.name,p={base:xyc.name,name:target,deleted:xyc.deleted.slice(),controls:[],joysticks:[]};
-for(var i=0;i<xyc.controls.length;i++){var c=xyc.controls[i],keys=[];for(var k=0;k<4;k++){var v=parseInt(c.keys[k],10)||0;if(v)keys.push(v);}p.controls.push({i:c.i,x:c.x,y:c.y,w:c.w,h:c.h,name:c.name||xycKeyLabel(c.keys[0]),keys:keys,toggle:!!c.toggle,swipe:!!c.swipe,opacity:Number(c.opacity)||1});}
-for(var j=0;j<xyc.joysticks.length;j++){var q=xyc.joysticks[j];p.joysticks.push({i:q.i,x:q.x,y:q.y,w:q.w,h:q.w});}
-return p;
+function xycPointerUp(){
+var d=xyc.drag;if(!d)return;xyc.drag=null;
+if(d.moved){xycDirty();xycRenderCanvas();xycUpdateActionRow();}
+else{xycRenderCanvas();xycUpdateActionRow();xycOpenPanel(d.it.uid);}
 }
 function xycInit(){
 if(xyc.ready)return;xyc.ready=true;
 var on=function(id,ev,fn){var el=document.getElementById(id);if(el)el.addEventListener(ev,fn);};
-on('xycClose','click',function(){if(xyc.dirty&&!window.confirm('有未保存的键位修改，确定退出？'))return;xyc.open=false;var m=document.getElementById('xyCtrlEditor');if(m)m.classList.remove('show');});
-on('xycSave','click',function(){try{var res=Android.saveControlLayout(JSON.stringify(xycPayload())),s=xycParseState(res);if(!s.ok){showToast(s.err||'保存失败','error');return;}xycLoadState(res);xycFit();showToast('键位布局已保存','complete');}catch(e){showToast('保存失败：'+e,'error');}});
-on('xycLoad','click',function(){var ls=document.getElementById('xycLayoutSel');if(!ls||!ls.value)return;if(xyc.dirty&&!window.confirm('当前修改尚未保存，确定切换布局？'))return;try{var res=Android.useControlLayout(ls.value);if(xycLoadState(res)){xycFit();showToast('已加载布局','complete');}}catch(e){showToast('加载失败：'+e,'error');}});
-on('xycDelLayout','click',function(){var ls=document.getElementById('xycLayoutSel');if(!ls||!ls.value)return;if(ls.value==='default.json'){showToast('默认布局不能删除','error');return;}if(!window.confirm('确定删除布局 '+ls.value+'？'))return;try{var res=Android.deleteControlLayout(ls.value),s=xycParseState(res);if(!s.ok){showToast(s.err||'删除失败','error');return;}var r2=Android.getControlLayout('');if(xycLoadState(r2)){xycFit();showToast('已删除布局','complete');}}catch(e){showToast('删除失败：'+e,'error');}});
-on('xycAdd','click',function(){var it={uid:xyc.uid++,i:-1,x:0.5,y:0.5,w:0.07,h:0.07,name:'新按键',keys:[32,0,0,0],toggle:false,swipe:false,opacity:1};xyc.controls.push(it);xyc.dirty=true;xycDirty();xycSelect(it.uid,false);});
-on('xycReset','click',function(){if(!window.confirm('确定恢复默认键位？当前布局修改会被默认布局覆盖。'))return;try{Android.resetControlLayout();var res=Android.getControlLayout('');if(xycLoadState(res)){xycFit();showToast('已恢复默认键位','complete');}}catch(e){showToast('恢复失败：'+e,'error');}});
-on('xycImport','click',function(){try{Android.pickControlLayout();}catch(e){showToast('导入失败：'+e,'error');}});
-on('xycExport','click',function(){try{Android.exportControls();}catch(e){showToast('导出失败：'+e,'error');}});
-on('xycLayoutName','input',function(){xyc.dirty=true;xycDirty();});
-var canvas=document.getElementById('xycCanvas');if(canvas)canvas.addEventListener('pointerdown',xycPointerDown);
+var canvas=document.getElementById('xycCanvas');
+if(canvas){canvas.addEventListener('pointerdown',xycPointerDown);canvas.addEventListener('contextmenu',function(e){e.preventDefault();});}
 document.addEventListener('pointermove',xycPointerMove,{passive:false});
 document.addEventListener('pointerup',xycPointerUp);
 document.addEventListener('pointercancel',xycPointerUp);
-window.addEventListener('resize',function(){if(xyc.open)xycFit();});
+window.addEventListener('resize',function(){if(xyc.open)setTimeout(function(){xycFit();},80);});
+var addBtn=document.getElementById('xycAdd'),addTimer=null,addLong=false;
+if(addBtn){
+addBtn.style.userSelect='none';addBtn.style.webkitUserSelect='none';
+addBtn.addEventListener('contextmenu',function(e){e.preventDefault();});
+var clearAdd=function(){if(addTimer){clearTimeout(addTimer);addTimer=null;}};
+addBtn.addEventListener('pointerdown',function(e){if(e.button!==undefined&&e.button!==0)return;addLong=false;clearAdd();addTimer=setTimeout(function(){addTimer=null;addLong=true;xycOpenAddMenu();},500);});
+addBtn.addEventListener('pointerup',clearAdd);addBtn.addEventListener('pointercancel',clearAdd);addBtn.addEventListener('pointerleave',clearAdd);
+addBtn.addEventListener('click',function(e){if(addLong){addLong=false;e.preventDefault();e.stopPropagation();return;}xycAddControl();});
+}
+on('xycDone','click',function(){xycConfirm(xycT('您确定要退出？','Are you sure you want to exit?'),'',xycT('保存并退出','Save and exit'),xycT('取消','Cancel'),function(){if(xycSaveTo(xyc.name))xycExitEditor();});});
+on('xycMenu','click',function(){xycOpenMenu();});
+on('xycDelBtn','click',function(){xycDeleteSelected();});
+on('xycCloneBtn','click',function(){xycCloneSelected();});
+}
+function xycExitEditor(){
+xyc.open=false;xyc.drag=null;xycModalClose();xycClosePanel();xycHideActionRow();
+var m=document.getElementById('xyCtrlEditor');if(m)m.classList.remove('show');
+var bg=document.getElementById('xycBg');if(bg)bg.innerHTML='';
 }
 function xyOpenControlEditor(){
 xycInit();var raw='';try{raw=Android.getControlLayout('');}catch(e){raw='';}
-if(!xycLoadState(raw))return;
-xyc.open=true;xyc.dirty=false;xycDirty();
-var m=document.getElementById('xyCtrlEditor');if(m)m.classList.add('show');
-setTimeout(function(){xycFit();},40);
+xyc.open=true;var m=document.getElementById('xyCtrlEditor');if(m)m.classList.add('show');xycApplyBg();
+if(!xycLoadState(raw)){xycExitEditor();return;}
+xycFit();setTimeout(function(){xycFit();},60);
 }
 window.xyOnControlLayoutPicked=function(ok,msg){
-if(ok){showToast('键位布局已导入','complete');if(xyc.open){var res='';try{res=Android.getControlLayout('');}catch(e){}if(xycLoadState(res))xycFit();}}
+if(ok){showToast(xycT('键位布局已导入','Control layout imported'),'complete');if(xyc.open){var res='';try{res=Android.getControlLayout('');}catch(e){}if(xycLoadState(res)){xycFit();}}}
 else if(msg)showToast(msg,'error');
 };
-function openControlEditor(){
-try{if(window.Android&&Android.openControlsEditor)Android.openControlsEditor();}catch(e){}
-}
-
+function openControlEditor(){try{if(window.Android&&Android.openControlsEditor)Android.openControlsEditor();}catch(e){}}
 function resetControlLayout(){
-try{if(window.Android&&Android.resetControlLayout)Android.resetControlLayout();showToast(currentLang==="zh"?"已恢复默认键位，重新进入游戏生效":"Default layout restored");}catch(e){}
+if(!window.confirm(xycT('恢复默认键位布局？','Reset to default controls?')))return;
+try{var r=Android.resetControlLayout();var res=xycParseState(r);if(res&&res.ok===false){showToast(res.err||xycT('恢复失败','Reset failed'),'error');return;}showToast(xycT('已恢复默认键位','Default controls restored'),'complete');if(xyc.open){var st=Android.getControlLayout('');if(xycLoadState(st))xycFit();}}catch(e){showToast(xycT('恢复失败：','Reset failed: ')+e,'error');}
 }
+var shaderT=function(zh,en){return (typeof currentLang!=='undefined'&&currentLang==='en')?en:zh;};
+function shaderSizeText(n){n=Number(n)||0;if(n>=1048576)return (n/1048576).toFixed(1)+' MB';if(n>=1024)return Math.round(n/1024)+' KB';return n+' B';}
+function loadShaderPacks(){
+var box=document.getElementById('shaderList');if(!box)return;
+if(typeof Android==='undefined'||typeof Android.listShaderPacks!=='function'){box.textContent=shaderT('暂不可用','Unavailable');return;}
+try{
+var res=parseJson(Android.listShaderPacks(),{ok:false,items:[],err:'加载失败'});
+if(!res.ok){box.textContent=res.err||shaderT('加载失败','Load failed');return;}
+var items=res.items||[];box.innerHTML='';
+if(!items.length){var e=document.createElement('div');e.style.padding='6px 0';e.style.color='var(--text-light)';e.textContent=shaderT('还没有导入光影包','No shader packs imported yet');box.appendChild(e);return;}
+items.forEach(function(it){
+var on=res.selected===it.name;
+var row=document.createElement('div');row.className='xyc-list-row';row.style.paddingLeft='0';row.style.paddingRight='0';
+var info=document.createElement('div');info.style.flex='1';info.style.minWidth='0';
+var nm=document.createElement('div');nm.style.fontSize='12.5px';nm.style.color='var(--text)';nm.style.wordBreak='break-all';nm.textContent=it.name;info.appendChild(nm);
+var meta=document.createElement('div');meta.style.fontSize='11px';meta.style.color='var(--text-light)';meta.style.marginTop='2px';meta.textContent=(it.type==='horizon'?'Horizon':'OptiFine/Iris')+' · '+shaderSizeText(it.size)+(on?' · '+shaderT('已启用','Enabled'):'');info.appendChild(meta);
+row.appendChild(info);
+var b1=document.createElement('button');b1.className='reset-btn';b1.style.flex='0 0 auto';b1.style.width='auto';b1.textContent=on?shaderT('停用','Disable'):shaderT('启用','Enable');
+(function(name,enabled){b1.addEventListener('click',function(){toggleShaderPack(name,!enabled);});})(it.name,on);
+row.appendChild(b1);
+var b2=document.createElement('button');b2.className='reset-btn';b2.style.flex='0 0 auto';b2.style.width='auto';b2.textContent=shaderT('删除','Delete');
+(function(name){b2.addEventListener('click',function(){removeShaderPack(name);});})(it.name);
+row.appendChild(b2);
+box.appendChild(row);
+});
+}catch(e){box.textContent=shaderT('加载失败：','Load failed: ')+e;}
+}
+function toggleShaderPack(name,enable){
+try{
+var res=parseJson(Android.setShaderPack(enable?name:''),{ok:false,err:'设置失败'});
+if(!res.ok){showToast(res.err||shaderT('设置失败','Failed to apply shader pack'),'error');return;}
+loadShaderPacks();showToast(enable?shaderT('已启用光影包：','Enabled: ')+name:shaderT('已停用光影包','Shader pack disabled'),'complete');
+}catch(e){showToast(shaderT('设置失败：','Failed: ')+e,'error');}
+}
+function removeShaderPack(name){
+if(!window.confirm(shaderT('删除光影包 ','Delete shader pack ')+name+'？'))return;
+try{
+var res=parseJson(Android.deleteShaderPack(name),{ok:false,err:'删除失败'});
+if(!res.ok){showToast(res.err||shaderT('删除失败','Delete failed'),'error');return;}
+loadShaderPacks();showToast(shaderT('已删除光影包','Shader pack deleted'),'complete');
+}catch(e){showToast(shaderT('删除失败：','Delete failed: ')+e,'error');}
+}
+function importShaderPack(){
+try{if(typeof Android==='undefined'||typeof Android.pickShaderPack!=='function'){showToast(shaderT('暂不支持导入','Import unavailable'),'error');return;}Android.pickShaderPack();}catch(e){showToast(shaderT('导入失败：','Import failed: ')+e,'error');}
+}
+window.xyOnShaderPicked=function(ok,msg,name){
+if(ok){showToast(shaderT('已导入光影包：','Shader pack imported: ')+(name||''),'complete');loadShaderPacks();}
+else if(msg)showToast(String(msg),'error');
+};
 
 function closeSupportGate(goHome){
 var m=document.getElementById('supportGate');
@@ -3897,7 +4157,7 @@ var XY_UPDATE_URL = XY_UPDATE_URLS[0];
 var xyLatestVersion = '';
 var xyLatestRaw = '';   /* 原始 github 直链，交给 Java 端拼镜像 */
 var xyLatestSize = 0;   /* Release 资产字节数，用于校验是否下全 */
-var XY_APP_VERSION = '0.00.3';
+var XY_APP_VERSION = '0.00.4';
 var XY_UPDATE_MODE_KEY = 'xyUpdateMode';
 var XY_UPDATE_LAST_KEY = 'xyUpdateLastCheck';
 
@@ -4758,7 +5018,7 @@ if(viewId==='view-logs')refreshLogs();
 if(viewId==='view-support'){var agreed='';try{agreed=localStorage.getItem('xy_support_agreed')||'';}catch(e){}var sg=document.getElementById('supportGate');if(sg&&agreed!=='1')sg.classList.add('show');}
 if(viewId==='view-mod-download'){renderModList('');}
 if(viewId==='view-mods')loadMods();
-if(viewId==='view-settings'){loadSkins();if(!isSettingsInitialized){initSettingsPage();isSettingsInitialized=true;}}
+if(viewId==='view-settings'){loadSkins();if(!isSettingsInitialized){initSettingsPage();isSettingsInitialized=true;}try{loadShaderPacks();}catch(e){}}
 if(viewId==='view-multiplayer'){mpRefreshIp();mpLoadHistory();}
 }catch(err){uiLog('switchAppTab hook error '+viewId+': '+err);}
 uiLog('tab '+viewId);

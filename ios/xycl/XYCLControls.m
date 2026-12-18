@@ -493,10 +493,11 @@ NSString *XYCLControlsStateJSON(NSString * _Nullable layoutName) {
         id keycodes = item[@"keycodes"];
         if ([keycodes isKindOfClass:NSArray.class]) {
             for (id entry in (NSArray *)keycodes) {
-                if ([entry isKindOfClass:NSNumber.class] && [entry integerValue] != 0 && codes.count < 4) [codes addObject:entry];
+                if (codes.count >= 4) break;
+                [codes addObject:[entry isKindOfClass:NSNumber.class] ? @([entry integerValue]) : @0];
             }
         }
-        if (codes.count == 0) continue;
+        while (codes.count < 4) [codes addObject:@0];
         NSMutableDictionary *record = [NSMutableDictionary dictionary];
         XYCLRecordGeometry(frame, safe, screen, record);
         record[@"i"] = @(index);
@@ -521,7 +522,6 @@ NSString *XYCLControlsStateJSON(NSString * _Nullable layoutName) {
         record[@"i"] = @(index);
         record[@"name"] = [item[@"name"] isKindOfClass:NSString.class] && [item[@"name"] length] ? item[@"name"] : @"移动";
         [joysticks addObject:record];
-        break;
     }
     NSDictionary *payload = @{
         @"ok": @YES, @"name": name, @"current": XYCLControlsCurrentFileName(),
@@ -598,7 +598,8 @@ NSString *XYCLControlsSaveLayoutPayload(NSString *payload) {
         id keys = record[@"keys"];
         if ([keys isKindOfClass:NSArray.class]) {
             for (id entry in (NSArray *)keys) {
-                if ([entry isKindOfClass:NSNumber.class] && [entry integerValue] != 0 && keycodes.count < 4) [keycodes addObject:@([entry integerValue])];
+                if (keycodes.count >= 4) break;
+                [keycodes addObject:@([entry isKindOfClass:NSNumber.class] ? [entry integerValue] : 0)];
             }
         }
         while (keycodes.count < 4) [keycodes addObject:@0];
@@ -626,6 +627,7 @@ NSString *XYCLControlsSaveLayoutPayload(NSString *payload) {
             item = [@{@"name": @"移动", @"width": @160, @"height": @160, @"dynamicX": @"0", @"dynamicY": @"0"} mutableCopy];
             [joysticks addObject:item];
         }
+        if ([record[@"name"] isKindOfClass:NSString.class] && [record[@"name"] length]) item[@"name"] = record[@"name"];
         if (![item[@"name"] isKindOfClass:NSString.class] || ![item[@"name"] length]) item[@"name"] = @"移动";
         NSDictionary *geometry = XYCLControlsGeometryForNormalized(XYCLNumber(record[@"x"], 0.2), XYCLNumber(record[@"y"], 0.75), XYCLNumber(record[@"w"], 0.16), XYCLNumber(record[@"w"], 0.16), screen, safe, shorter, YES);
         [item addEntriesFromDictionary:geometry];
@@ -638,6 +640,14 @@ NSString *XYCLControlsSaveLayoutPayload(NSString *payload) {
         if (index >= 0 && (NSUInteger)index < items.count) [deleteIndexes addIndex:(NSUInteger)index];
     }
     if (deleteIndexes.count) [items removeObjectsAtIndexes:deleteIndexes];
+    NSArray *deletedJoysticks = [request[@"deletedJoysticks"] isKindOfClass:NSArray.class] ? request[@"deletedJoysticks"] : @[];
+    NSMutableIndexSet *deleteJoystickIndexes = [NSMutableIndexSet indexSet];
+    for (id entry in deletedJoysticks) {
+        if (![entry isKindOfClass:NSNumber.class]) continue;
+        NSInteger index = [entry integerValue];
+        if (index >= 0 && (NSUInteger)index < joysticks.count) [deleteJoystickIndexes addIndex:(NSUInteger)index];
+    }
+    if (deleteJoystickIndexes.count) [joysticks removeObjectsAtIndexes:deleteJoystickIndexes];
     layout[@"version"] = @8;
     layout[@"scaledAt"] = @(savedScale);
     layout[@"mControlDataList"] = items;
