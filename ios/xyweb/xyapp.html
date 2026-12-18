@@ -305,8 +305,8 @@ body.dark-mode .custom-select-list,body.dark-mode .dl-list,body.dark-mode .acc-l
 .fp-item:last-child{border-bottom:none;}
 .fp-item .fp-name{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
 .fp-ic{width:16px;height:16px;flex:0 0 auto;opacity:.7;}
-.acc-row .acc-del{position:absolute;top:0;right:0;bottom:0;width:86px;background:#ef4444;color:#fff;border:none;font-size:13px;font-weight:700;display:none;align-items:center;justify-content:center;z-index:1;}
-.acc-row.swiped .acc-del{display:flex;}
+.acc-row .acc-del{position:absolute;top:0;right:0;bottom:0;width:86px;background:#ef4444;color:#fff;border:none;font-size:13px;font-weight:700;display:flex;align-items:center;justify-content:center;z-index:1;opacity:0;pointer-events:none;transition:opacity .12s linear;}
+.acc-row.swiped .acc-del,.acc-row.swiping .acc-del{opacity:1;pointer-events:auto;}
 .acc-row.swiped .acc-main{transform:translateX(-86px);}
 .dl-list{max-height:120px;overflow-y:auto;border:1px solid var(--border);border-radius:10px;background:var(--card-bg);box-shadow:var(--shadow);}
 .dl-lock{opacity:.45;pointer-events:none;}
@@ -404,8 +404,9 @@ body.dark-mode .copy-close{color:#c9c9c9;}
 .ver-tag{display:inline-block;margin-left:8px;padding:1px 7px;border-radius:8px;font-size:11px;line-height:16px;color:#5b7ea8;background:rgba(91,126,168,.14);vertical-align:2px;}
 body.dark-mode .ver-tag{color:#9db8d8;background:rgba(157,184,216,.18);}
 .ver-row.open .custom-select-item{transform:translateX(-86px);}
-.ver-del{position:absolute;z-index:1;top:0;right:0;bottom:0;width:86px;background:#e5484d;color:#fff;display:none;align-items:center;justify-content:center;font-size:13px;font-weight:600;}
-.ver-row.open .ver-del{display:flex;}
+.ver-del{position:absolute;z-index:1;top:0;right:0;bottom:0;width:86px;background:#e5484d;color:#fff;display:flex;align-items:center;justify-content:center;font-size:13px;font-weight:600;opacity:0;pointer-events:none;transition:opacity .12s linear;}
+/* XYCL: 以前要滑到底（松手）才出现删除块；改成拖动过程中跟着露出来 */
+.ver-row.open .ver-del,.ver-row.swiping .ver-del{opacity:1;pointer-events:auto;}
 body.dark-mode .ver-row .custom-select-item{background:#1f1f1f;}
 .account-tabs{display:flex;justify-content:center;gap:34px;margin-bottom:12px;}
 .account-tab{font-size:16px;font-weight:bold;color:var(--text-light);padding:6px 2px;border-bottom:2px solid transparent;cursor:pointer;}
@@ -436,7 +437,7 @@ body.has-bg .dl-item.active{background:rgba(59,130,246,.28);}
    这里给行内容补一层半透明底（暗色模式另给深色底），删除按钮仍然只在滑动后出现。 */
 body.has-bg .ver-row .custom-select-item,body.has-bg .acc-list .acc-row .acc-main{background:rgba(255,255,255,.55);}
 body.has-bg.dark-mode .ver-row .custom-select-item,body.has-bg.dark-mode .acc-list .acc-row .acc-main{background:rgba(22,22,22,.55);}
-.settings-card.select-open{position:relative;z-index:60;}
+.settings-card.select-open,.launch-card.select-open,.mod-card.select-open,.quick-launch-row.select-open{position:relative;z-index:60;}
 .custom-select-wrapper{position:relative;}
 body.has-bg .custom-select-box:hover{border-color:var(--primary);}
 body.has-bg .custom-select-box .arrow{color:var(--primary);font-weight:bold;}
@@ -450,7 +451,29 @@ body.has-bg.dark-mode .memory-input,body.has-bg.dark-mode input[type=text],body.
 body.has-bg .modal-overlay{backdrop-filter:blur(6px);-webkit-backdrop-filter:blur(6px);}
 /* XYCL: 自定义壁纸 + 白天模式时，弹框原来只有 14% 白，深色壁纸透上来→框发黑、字看不清。
    这里给弹框单独加一层浅色磨砂底（暗色模式保持原样）。 */
-body.has-bg:not(.dark-mode) .modal-box{background:rgba(255,255,255,.92)!important;border:1px solid rgba(255,255,255,.75);backdrop-filter:blur(26px) saturate(180%);-webkit-backdrop-filter:blur(26px) saturate(180%);box-shadow:0 20px 60px rgba(0,0,0,.28);}
+body.has-bg:not(.dark-mode) .modal-box{background:rgba(255,255,255,.62)!important;border:1px solid rgba(255,255,255,.8);backdrop-filter:blur(22px) saturate(190%);-webkit-backdrop-filter:blur(22px) saturate(190%);box-shadow:0 20px 60px rgba(0,0,0,.28),inset 0 1px 0 rgba(255,255,255,.6);}
+/* XYCL: 壁纸模式弹框做成真玻璃（半透明 + 模糊），暗色另给深色玻璃 */
+body.has-bg.dark-mode .modal-box{background:rgba(22,22,22,.58)!important;border:1px solid rgba(255,255,255,.16);backdrop-filter:blur(22px) saturate(170%);-webkit-backdrop-filter:blur(22px) saturate(170%);box-shadow:0 20px 60px rgba(0,0,0,.5),inset 0 1px 0 rgba(255,255,255,.10);}
+/* XYCL: 下拉列表原来 28% 白，和旁边卡片/输入框对不上，跟着输入框走 */
+body.has-bg .custom-select-list{background:rgba(255,255,255,.62)!important;border:1px solid rgba(255,255,255,.7);}
+body.has-bg.dark-mode .custom-select-list{background:rgba(28,28,28,.72)!important;border-color:rgba(255,255,255,.18);}
+/* XYCL: 自适应降载——检测到渲染卡顿就加 body.lite-bg，彻底关掉实时模糊 */
+body.lite-bg *{backdrop-filter:none!important;-webkit-backdrop-filter:none!important;}
+body.lite-bg.has-bg .modal-box{background:rgba(255,255,255,.95)!important;}
+body.lite-bg.has-bg.dark-mode .modal-box{background:rgba(26,26,26,.96)!important;}
+body.lite-bg.has-bg .custom-select-list{background:rgba(255,255,255,.95)!important;}
+body.lite-bg.has-bg.dark-mode .custom-select-list{background:rgba(30,30,30,.96)!important;}
+/* XYCL: 视频背景 + 大面积 backdrop-filter 会把 WebView 的合成线程拖垮，
+   用户看到的就是「进度瞬间 99% → 整个界面卡死几十秒」。视频背景时统一把模糊半径降档，
+   下载/安装等繁忙时段（body.busy）再降一档，让渲染线程跟得上。 */
+body.bg-video{--xyb1:14px;--xyb2:12px;--xyb3:8px;}
+body.bg-video.busy{--xyb1:8px;--xyb2:6px;--xyb3:4px;}
+body.bg-video .app-sidebar{backdrop-filter:blur(var(--xyb1)) saturate(150%)!important;-webkit-backdrop-filter:blur(var(--xyb1)) saturate(150%)!important;}
+body.bg-video .settings-card,body.bg-video .launch-card,body.bg-video .big-option,body.bg-video .download-card,body.bg-video .loader-item,body.bg-video .loader-version-card,body.bg-video .tab-btn,body.bg-video .version-tag,body.bg-video .banner-stats,body.bg-video .installed-card,body.bg-video .mod-card,body.bg-video .mc-mod-card,body.bg-video .mods-row,body.bg-video .support-card,body.bg-video .log-src,body.bg-video .acc-row,body.bg-video .acc-row .acc-main,body.bg-video .dl-list,body.bg-video .account-pcl,body.bg-video .mp-ip,body.bg-video .modal-box{backdrop-filter:blur(var(--xyb2)) saturate(160%)!important;-webkit-backdrop-filter:blur(var(--xyb2)) saturate(160%)!important;}
+body.bg-video .custom-select-box{backdrop-filter:blur(var(--xyb2)) saturate(160%)!important;-webkit-backdrop-filter:blur(var(--xyb2)) saturate(160%)!important;}
+body.bg-video .custom-select-list,body.bg-video .dl-list,body.bg-video .acc-list{backdrop-filter:blur(var(--xyb2)) saturate(160%)!important;-webkit-backdrop-filter:blur(var(--xyb2)) saturate(160%)!important;}
+body.bg-video .modal-overlay{backdrop-filter:blur(var(--xyb3))!important;-webkit-backdrop-filter:blur(var(--xyb3))!important;}
+body.bg-video .modal-box{backdrop-filter:blur(var(--xyb2)) saturate(160%)!important;-webkit-backdrop-filter:blur(var(--xyb2)) saturate(160%)!important;}
 #toast-container{z-index:99999;}
 #splash-screen{z-index:9999;}
 #appBg img,#appBg video{position:absolute;left:0;top:0;width:100%;height:100%;object-fit:cover;object-position:center center;transform-origin:center center;}
@@ -742,7 +765,7 @@ body.has-bg.dark-mode .mp-ip{background:rgba(20,20,20,.3);}}
 <div class="modal-desc" data-zh="上次游戏没有正常关闭，可以查看日志了解原因。" data-en="The last session did not close properly. Check the logs for details.">上次游戏没有正常关闭，可以查看日志了解原因。</div>
 <div class="modal-btns">
 <button class="modal-btn cancel" onclick="closeCrashModal()" data-zh="非异常退出" data-en="Not a crash">非异常退出</button>
-<button class="modal-btn primary" onclick="crashGoLogs()" data-zh="异常退出" data-en="It crashed">异常退出</button>
+<button class="modal-btn primary" onclick="xyCrashShareLogs()" data-zh="分享日志" data-en="Share logs">分享日志</button>
 </div>
 </div>
 </div>
@@ -753,7 +776,23 @@ body.has-bg.dark-mode .mp-ip{background:rgba(20,20,20,.3);}}
 <div class="modal-desc" id="startFailText" style="white-space:pre-wrap;line-height:1.65;text-align:left;"></div>
 <div class="modal-btns">
 <button class="modal-btn cancel" onclick="closeStartFailModal()" data-zh="知道了" data-en="Got it">知道了</button>
+<button class="modal-btn primary" id="startFailFixBtn" style="display:none;" onclick="crashGoFixDeps()" data-zh="去装缺少的前置" data-en="Install missing">去装缺少的前置</button>
 <button class="modal-btn primary" onclick="crashGoLogs()" data-zh="查看日志" data-en="View log">查看日志</button>
+</div>
+</div>
+</div>
+
+<div class="modal-overlay" id="migrateModal" onclick="overlayClose(event,'migrateModal')">
+<div class="modal-box" style="max-width:540px;width:88vw;padding:20px 22px;">
+<div class="modal-title" data-zh="发现旧版本的数据" data-en="Old version data found">发现旧版本的数据</div>
+<div class="modal-desc" id="migrateText" style="white-space:pre-wrap;line-height:1.7;text-align:left;"></div>
+<div id="migrateProgWrap" style="display:none;margin-top:14px;">
+<div style="height:8px;border-radius:4px;background:rgba(128,128,128,.22);overflow:hidden;"><div id="migrateBar" style="height:100%;width:0;background:var(--primary);transition:width .2s;"></div></div>
+<div id="migratePct" style="margin-top:6px;font-size:12px;color:var(--text-light);text-align:right;">0%</div>
+</div>
+<div class="modal-btns">
+<button class="modal-btn cancel" id="migrateLaterBtn" onclick="xyMigrateLater()" data-zh="稍后" data-en="Later">稍后</button>
+<button class="modal-btn primary" id="migrateGoBtn" onclick="xyMigrateStart()" data-zh="开始导入" data-en="Import now">开始导入</button>
 </div>
 </div>
 </div>
@@ -834,10 +873,6 @@ body.has-bg.dark-mode .mp-ip{background:rgba(20,20,20,.3);}}
 <div class="card-title" data-zh="已安装内容" data-en="Installed Content">已安装内容</div>
 <div class="mod-empty" data-zh="管理、搜索、禁用或删除本地模组" data-en="Manage, search, disable or delete local mods">管理、搜索、禁用或删除本地模组</div>
 </div>
-<div class="mod-card" id="logEntryCard" onclick="switchAppTab(null,'view-logs')">
-<div class="card-title" data-zh="查看日志" data-en="View Logs">查看日志</div>
-<div class="mod-empty" data-zh="查看崩溃日志并分享" data-en="View crash logs and share">查看崩溃日志并分享</div>
-</div>
 </div>
 
 <div id="view-download" class="view-page">
@@ -863,7 +898,7 @@ body.has-bg.dark-mode .mp-ip{background:rgba(20,20,20,.3);}}
 <div class="download-title" data-zh="下载游戏版本" data-en="Download Game">下载游戏版本</div>
 <div class="download-subtitle" data-zh="选择并下载 Minecraft Java 版" data-en="Select and download Minecraft Java Edition">选择并下载 Minecraft Java 版</div>
 </div>
-<input type="text" class="download-search" id="searchInput" placeholder="搜索版本..." oninput="filterVersions()">
+<input type="text" class="download-search" id="searchInput" placeholder="搜索版本..." enterkeyhint="search" oninput="filterVersions()" onkeydown="searchEnter(event,'filterVersions')">
 <div class="download-filters">
 <div class="category-tabs">
 <div class="tab-btn active" onclick="switchCategory(this,'release')" data-zh="正式版" data-en="Release">正式版</div>
@@ -875,7 +910,7 @@ body.has-bg.dark-mode .mp-ip{background:rgba(20,20,20,.3);}}
 </div>
 
 <div id="view-mod-download" class="view-page">
-<button class="back-btn" onclick="switchAppTab(null,'view-download')" data-zh="← 返回" data-en="← Back">← 返回</button>
+<button class="back-btn" onclick="modDownloadBack()" data-zh="← 返回" data-en="← Back">← 返回</button>
 <div class="download-header mod-dl-header">
 <div>
 <div class="download-title" data-zh="下载模组" data-en="Download Mods">下载模组</div>
@@ -895,7 +930,7 @@ body.has-bg.dark-mode .mp-ip{background:rgba(20,20,20,.3);}}
 </div>
 </div>
 </div>
-<input type="text" class="download-search" id="modSearchInput" placeholder="搜索模组..." oninput="modSearchDelay()">
+<input type="text" class="download-search" id="modSearchInput" placeholder="搜索模组..." enterkeyhint="search" oninput="modSearchDelay()" onkeydown="searchEnter(event,'modSearchNow')">
 <div id="modList"></div>
 </div>
 
@@ -905,7 +940,7 @@ body.has-bg.dark-mode .mp-ip{background:rgba(20,20,20,.3);}}
 <div class="download-title" data-zh="已安装内容" data-en="Installed Content">已安装内容</div>
 </div>
 <div class="mods-toolbar">
-<input type="text" class="download-search" id="modInstalledSearch" placeholder="搜索已安装模组".." oninput="filterInstalledMods()" style="flex:1;margin:0;">
+<input type="text" class="download-search" id="modInstalledSearch" placeholder="搜索已安装模组" enterkeyhint="search" oninput="filterInstalledMods()" style="flex:1;margin:0;">
 <button class="mods-text-btn" onclick="importMod()">导入模组</button>
 </div>
 <div class="mods-toolbar">
@@ -988,7 +1023,7 @@ body.has-bg.dark-mode .mp-ip{background:rgba(20,20,20,.3);}}
 <div class="modal-overlay" id="filePickerModal" onclick="overlayClose(event,'filePickerModal')">
 <div class="modal-box download-modal-box" style="width:min(680px,94vw);max-width:none;">
 <button class="modal-x" onclick="closeFilePicker()">×</button>
-<div class="modal-header" data-zh="选择模组文件" data-en="Pick Mod File">选择模组文件</div>
+<div class="modal-header" id="fpTitle" data-zh="选择模组文件" data-en="Pick Mod File">选择模组文件</div>
 <div class="fp-path" id="fpPath"></div>
 <div class="fp-list" id="fpList"></div>
 <div class="modal-actions"><button class="modal-btn cancel" onclick="closeFilePicker()" data-zh="取消" data-en="Cancel">取消</button></div>
@@ -1069,7 +1104,7 @@ body.has-bg.dark-mode .mp-ip{background:rgba(20,20,20,.3);}}
 <div class="setting-header">
 <div class="setting-title" data-zh="内存分配" data-en="Memory Allocation">内存分配</div>
 <div class="setting-value-group">
-<input type="number" class="memory-input" id="memoryInput" min="512" max="8192" value="2048" oninput="onMemoryChange(this.value,false)">
+<input type="number" class="memory-input" id="memoryInput" min="512" max="8192" value="2048" inputmode="numeric" oninput="onMemoryChange(this.value,false)" onchange="commitMemoryInput()" onkeydown="memoryEnter(event)">
 <span class="setting-unit">MB</span>
 </div>
 </div>
@@ -1158,7 +1193,13 @@ body.has-bg.dark-mode .mp-ip{background:rgba(20,20,20,.3);}}
 </div>
 <div class="settings-card">
 <div class="setting-header"><div class="setting-title" data-zh="皮肤" data-en="Skin">皮肤</div></div>
-<button class="reset-btn" onclick="openSkinFolder()" data-zh="打开皮肤文件夹" data-en="Open Skin Folder">打开皮肤文件夹</button>
+<div id="skinPathText" style="font-size:11.5px;color:var(--text-light);word-break:break-all;white-space:pre-line;margin:0 0 8px;"></div>
+<div style="display:flex;gap:8px;flex-wrap:wrap;">
+<button class="reset-btn" onclick="importSkin()" data-zh="导入皮肤图片" data-en="Import Skin PNG">导入皮肤图片</button>
+<button class="reset-btn" onclick="openSkinFolder()" data-zh="打开文件夹" data-en="Open Folder">打开文件夹</button>
+</div>
+<div id="skinList" style="margin-top:8px;"></div>
+<div style="font-size:11.5px;color:var(--text-light);margin-top:8px;line-height:1.55;" data-zh="皮肤是 PNG 文件（64×64 或 64×32）。Java 版原版不读本地皮肤，需在游戏里装 CustomSkinLoader 这类皮肤模组才会显示。" data-en="Skins are PNG files (64x64 or 64x32). Vanilla Java Edition does not read local skins; install a skin mod such as CustomSkinLoader to use them in game.">皮肤是 PNG 文件（64×64 或 64×32）。Java 版原版不读本地皮肤，需在游戏里装 CustomSkinLoader 这类皮肤模组才会显示。</div>
 </div>
 <div class="settings-card">
 <div class="setting-header"><div class="setting-title" data-zh="语言 / Language" data-en="Language">语言 / Language</div></div>
@@ -1195,10 +1236,31 @@ body.has-bg.dark-mode .mp-ip{background:rgba(20,20,20,.3);}}
 <div class="setting-value-group"><span id="devModeState" data-zh="未开启" data-en="Off" style="font-size:13px;font-weight:bold;color:var(--text-light);">未开启</span></div>
 </div>
 </div>
+<!-- XYCL: 从旧包（net.kdt.pojavlaunch.debug，1.x 与 2.0.0 测试版）把存档/模组/光影搬过来 -->
+<div class="settings-card" onclick="xyMigrateOpen()" style="cursor:pointer;">
+<div class="setting-header" style="margin-bottom:0;">
+<div class="setting-title" data-zh="从旧版本导入数据" data-en="Import old data">从旧版本导入数据</div>
+<div class="setting-value-group"><span style="font-size:12px;color:var(--text-light);" data-zh="1.x 与 2.0.0 旧包的存档 / 模组 / 光影" data-en="Saves, mods and shaders from the old package (1.x / 2.0.0)">1.x 与 2.0.0 旧包的存档 / 模组 / 光影</span></div>
+</div>
+</div>
+<!-- XYCL: 一键清日志与缓存（用户要求），不动存档与模组 -->
+<div class="settings-card" onclick="clearLogsAndCache()" style="cursor:pointer;">
+<div class="setting-header" style="margin-bottom:0;">
+<div class="setting-title" data-zh="删除缓存" data-en="Clear Cache">删除缓存</div>
+<div class="setting-value-group"><span style="font-size:12px;color:var(--text-light);" data-zh="日志与临时文件" data-en="Logs and temp files">日志与临时文件</span></div>
+</div>
+</div>
+<!-- XYCL: 日志入口从首页移到设置（用户要求），右边按钮直接拉起系统分享 -->
+<div class="settings-card" id="logEntryCard" onclick="switchAppTab(null,'view-logs')" style="cursor:pointer;">
+<div class="setting-header" style="margin-bottom:0;">
+<div class="setting-title" data-zh="查看日志" data-en="View Logs">查看日志</div>
+<div class="setting-value-group"><button class="check-update-btn" style="min-width:92px;" onclick="event.stopPropagation();shareAllLogs();" data-zh="分享日志" data-en="Share logs">分享日志</button></div>
+</div>
+</div>
 <div class="settings-card">
 <div class="setting-header">
 <div class="setting-title" data-zh="关于 XYCL启动器" data-en="About XYCL Launcher">关于 XYCL启动器</div>
-<div class="setting-value-group"><span id="aboutVersionText" style="font-size:14px;font-weight:bold;color:var(--primary);">v1.28.11</span></div>
+<div class="setting-value-group"><span id="aboutVersionText" style="font-size:14px;font-weight:bold;color:var(--primary);">V0.00.0</span></div>
 </div>
 <div style="display:flex;gap:10px;margin-top:10px;">
 <button class="check-update-btn" style="flex:1;" onclick="openUpdatePrefs()" data-zh="更新" data-en="Updates">更新</button>
@@ -1461,6 +1523,7 @@ queueProgressTimer = setTimeout(function(){ queueProgressTimer = null; updateQue
 }
 
 function updateQueueProgress(){
+xyTouchBusy();
 const total = queueTotal || downloadQueue.length;
 updateQueueToast(queueCompleted, total);
 copyUpdate(queueCompleted, total);
@@ -1513,7 +1576,7 @@ const c=document.getElementById('toast-container');
 if(!c) return;
 const normalToasts = [];
 for(let i=0;i<c.children.length;i++){
-if(c.children[i].id!=='queueToast') normalToasts.push(c.children[i]);
+if(c.children[i].id!=='queueToast' && c.children[i].id!=='xyPrepToast') normalToasts.push(c.children[i]);
 }
 if(normalToasts.length>=3){
 const old=normalToasts[0];
@@ -1536,6 +1599,22 @@ setTimeout(function(){t.remove();},300);
 return t;
 }
 
+function xyPrepToast(msg){
+var el=document.getElementById('xyPrepToast');
+if(!el){
+el=showToast(msg||'正在准备游戏资源…','downloading',true);
+if(!el)return;
+el.id='xyPrepToast';
+return;
+}
+var sp=el.querySelector('span');
+if(sp)sp.textContent=msg||'';
+}
+function xyPrepToastClose(){
+var el=document.getElementById('xyPrepToast');
+if(el&&el.parentNode)el.remove();
+}
+
 function closeAllSelects(){
 document.querySelectorAll('.custom-select-list').forEach(function(el){el.classList.remove('open');});
 document.querySelectorAll('.custom-select-box').forEach(function(el){el.classList.remove('open');});
@@ -1550,7 +1629,7 @@ const list=document.getElementById('accountList');
 if(!list)return;
 const open=list.classList.contains('open');
 closeAllSelects();
-if(!open)list.classList.add('open');
+if(!open){list.classList.add('open');markSelectOpen(list);}
 }
 
 function toggleHomeSelect(e){
@@ -1573,8 +1652,11 @@ if(!open){list.classList.add('open');box.classList.add('open');markSelectOpen(li
 
 function markSelectOpen(list){
 if(!list)return;
-var card=list.closest?list.closest('.settings-card'):null;
+/* XYCL: 壁纸模式下卡片带 backdrop-filter，各自成为独立层叠上下文，
+   后一张卡会盖住前一张卡里展开的下拉列表，所以把卡片和下拉列表都抬到最高层。 */
+var card=list.closest?list.closest('.settings-card,.launch-card,.mod-card,.quick-launch-row'):null;
 if(card)card.classList.add('select-open');
+list.style.zIndex='70';
 }
 
 function selectSettingOption(type,value,zh,en){
@@ -1667,10 +1749,50 @@ try{window.open(AFDIAN_URL,'_blank');}catch(e){}
 function openSkinFolder(){
 playSound('click.mp4');
 try{
-if(window.Android&&Android.openSkinFolder){var ok=Android.openSkinFolder();if(ok===false)showToast(currentLang==='zh'?'皮肤文件夹打开失败':'Cannot open skin folder','error');return;}
+if(window.Android&&Android.openSkinFolder){var ok=Android.openSkinFolder();if(ok===false)showToast(currentLang==='zh'?'系统文件夹打不开，请用上面的「导入皮肤图片」':'Cannot open system folder, use Import Skin PNG','error');return;}
 }catch(e){
-showToast(currentLang==='zh'?'皮肤文件夹打开失败: ':'Cannot open skin folder: '+String(e),'error');
+showToast(currentLang==='zh'?'系统文件夹打不开，请用上面的「导入皮肤图片」':'Cannot open system folder, use Import Skin PNG','error');
 }
+}
+
+/* XYCL: Android 11 起系统文件管理器不允许进入 Android/data，皮肤文件夹改为应用内管理 */
+function loadSkins(){
+var res=null;
+try{res=parseJson(Android.listSkins?Android.listSkins():'null',null);}catch(e){res=null;}
+renderSkins(res);
+}
+function renderSkins(res){
+var zh=currentLang==='zh';
+var p=document.getElementById('skinPathText');
+if(p)p.textContent=(res&&res.path)?res.path:'';
+var box=document.getElementById('skinList');
+if(!box)return;
+if(!res||!res.ok||!res.files||!res.files.length){
+box.innerHTML='<div style="font-size:12.5px;color:var(--text-light);">'+(zh?'还没有皮肤文件':'No skin files yet')+'</div>';
+return;
+}
+var html='';
+for(var i=0;i<res.files.length;i++){
+var f=res.files[i];
+html+='<div style="display:flex;align-items:center;gap:8px;padding:6px 0;border-top:1px solid rgba(127,127,127,.18);">'
++'<span style="flex:1;font-size:13px;word-break:break-all;">'+escHtml(f.name)+'</span>'
++'<button class="reset-btn skin-del" data-n="'+escAttr(f.name)+'" style="flex:0 0 auto;padding:4px 10px;font-size:12px;">'+(zh?'删除':'Delete')+'</button>'
++'</div>';
+}
+box.innerHTML=html;
+var btns=box.querySelectorAll('.skin-del');
+for(var j=0;j<btns.length;j++){btns[j].onclick=function(){deleteSkin(this.getAttribute('data-n'));};}
+}
+function importSkin(){
+fpMode='skin';
+if(window.Android&&Android.listDir){openFilePicker('');return;}
+showToast(currentLang==='zh'?'当前版本不支持导入':'Import not supported','error');
+}
+function deleteSkin(name){
+if(!name)return;
+try{if(window.Android&&Android.deleteSkin)Android.deleteSkin(name);}catch(e){}
+showToast((currentLang==='zh'?'已删除 ':'Deleted ')+name,'complete');
+setTimeout(loadSkins,180);
 }
 
 var accountMode='offline';
@@ -1739,10 +1861,11 @@ if(!active)return;
 const p=e.touches[0];
 dx=p.clientX-sx;
 const dy=p.clientY-sy;dyAbs=Math.abs(dy);
-if(Math.abs(dx)>Math.abs(dy)&&Math.abs(dx)>8){e.preventDefault();}
+if(Math.abs(dx)>Math.abs(dy)&&Math.abs(dx)>8){e.preventDefault();row.classList.add("swiping");}
 },false);
 main.addEventListener("touchend",function(){
 if(!active)return;active=false;
+row.classList.remove("swiping");
 if(dx<-36&&Math.abs(dx)>dyAbs*1.5){
 document.querySelectorAll("#accountList .acc-row").forEach(function(r){if(r!==row)r.classList.remove("swiped");});
 row.classList.add("swiped");
@@ -1843,9 +1966,11 @@ playSound('error.mp4');
 showToast(currentLang==='zh'?'请输入名字':'Please enter a name','error');
 return;
 }
-if(name.length>10){
+/* XYCL: MC 只接受 [A-Za-z0-9_]，3–16 位。中文名进世界会被服务端踢（Invalid characters in username），
+   所以在创建时就拦住，而不是等进游戏才失败。 */
+if(!/^[A-Za-z0-9_]{3,16}$/.test(name)){
 playSound('error.mp4');
-showToast(currentLang==='zh'?'名字最多 0个字':'Name max 10 characters','error');
+showToast(currentLang==='zh'?'名字只能用英文字母、数字、下划线，长度 3-16 位':'Name: letters, digits, underscore only (3-16)','error');
 return;
 }
 let res=null;
@@ -2204,6 +2329,31 @@ scheduleQueueProgress();
 startNextTask();
 };
 
+// XYCL: 键盘“前往”直接触发搜索并收起键盘，不用再手动把键盘拉下去看结果
+function searchEnter(e,fnName){
+if(!e||(e.key!=='Enter'&&e.keyCode!==13))return;
+if(e.preventDefault)e.preventDefault();
+if(document.activeElement&&document.activeElement.blur)document.activeElement.blur();
+try{if(window.Android&&Android.hideKeyboard)Android.hideKeyboard();}catch(err){}
+try{if(typeof window[fnName]==='function')window[fnName]();}catch(err){}
+}
+function modSearchNow(){
+if(modSearchTimer){clearTimeout(modSearchTimer);modSearchTimer=null;}
+if(document.activeElement&&document.activeElement.blur)document.activeElement.blur();
+try{if(window.Android&&Android.hideKeyboard)Android.hideKeyboard();}catch(err){}
+renderModList(document.getElementById('modSearchInput').value);
+}
+// XYCL: 下载模组页的返回：先清掉搜索回到模组列表，再退到“下载游戏版本”
+function modDownloadBack(){
+var inp=document.getElementById('modSearchInput');
+if(inp&&String(inp.value||'').trim()){
+inp.value='';
+if(modSearchTimer){clearTimeout(modSearchTimer);modSearchTimer=null;}
+renderModList('');
+return;
+}
+switchAppTab(null,'view-download');
+}
 let modSearchTimer=null;
 let modCat='mod';
 let modGameVer='';
@@ -2744,6 +2894,7 @@ function onModInstallResult(result, projectId, type){
 }
 
 function modProgress(file,pct){
+  xyTouchBusy();
   var job=modActive;
   if(!job)return;
   if(mvProjectId===job.id)mvSetProgress(pct);
@@ -2994,6 +3145,7 @@ locked=true;
 if(Math.abs(y)>Math.abs(x)){dragging=false;item.style.transition='';item.style.transform='';return;}
 }
 dy=Math.abs(y);
+row.classList.add('swiping');
 dx=Math.max(-86,Math.min(0,x+(row.classList.contains('open')?-86:0)));
 item.style.transform='translateX('+dx+'px)';
 if(e.cancelable)e.preventDefault();
@@ -3003,6 +3155,7 @@ if(!dragging)return;
 dragging=false;
 item.style.transition='';
 item.style.transform='';
+row.classList.remove('swiping');
 if(dx<-42&&Math.abs(dx)>dy*1.5)row.classList.add('open');else row.classList.remove('open');
 }
 item.addEventListener('touchend',endSwipe);
@@ -3019,23 +3172,53 @@ function closeDelVerModal(){
 var m=document.getElementById('delVerModal');if(m)m.classList.remove('show');
 pendingDelVer='';
 }
+/* XYCL: 找出版本对应的“原版”基础版本（如 fabric-loader-0.20.1-26.3 → 26.3）。
+   用户反馈以前要删两次（先删加载器版、再删原版），这里一次连基础版本一起删。 */
+function xyBaseOfVersion(v){
+var best='';
+for(var i=0;i<installedVersions.length;i++){
+var b=installedVersions[i];
+if(!b||b===v||b.length>=v.length)continue;
+if(v.slice(-b.length)!==b)continue;
+if(!/^[0-9]/.test(b))continue;
+if(b.length>best.length)best=b;
+}
+return best;
+}
+function xyVersionUsedByOthers(base,exceptList){
+for(var i=0;i<installedVersions.length;i++){
+var o=installedVersions[i];
+if(!o||exceptList.indexOf(o)>=0)continue;
+if(o===base||o.slice(-base.length)===base)return true;
+}
+return false;
+}
+function xyForgetVersion(v){
+var di=installedVersions.indexOf(v);if(di>=0)installedVersions.splice(di,1);
+}
 function confirmDeleteVersion(){
 var v=pendingDelVer;
 closeDelVerModal();
 if(!v)return;
+var base=xyBaseOfVersion(v);
+var willDeleteBase=!!base&&!xyVersionUsedByOthers(base,[v]);
 var ok=false;
 try{ok=Android.deleteVersion(v);}catch(e){ok=false;}
-if(ok){
-playSound('click.mp4');
-showToast((currentLang==='zh'?'已删除':'Deleted ')+v,'complete');
-if(selectedHomeVersion===v)selectedHomeVersion='';
-var di=installedVersions.indexOf(v);if(di>=0)installedVersions.splice(di,1);
-try{localStorage.setItem('installedVersions',JSON.stringify(installedVersions));}catch(e){}
-initHomePage();refreshDlUi();
-}else{
+if(!ok){
 playSound('error.mp4');
 showToast(currentLang==='zh'?'删除失败':'Delete failed','error');
+return;
 }
+var deleted=[v];
+if(willDeleteBase){
+try{if(Android.deleteVersion(base))deleted.push(base);}catch(e){}
+}
+playSound('click.mp4');
+showToast((currentLang==='zh'?'已删除 ':'Deleted ')+deleted.join(' + '),'complete');
+if(deleted.indexOf(selectedHomeVersion)>=0)selectedHomeVersion='';
+for(var i=0;i<deleted.length;i++)xyForgetVersion(deleted[i]);
+try{localStorage.setItem('installedVersions',JSON.stringify(installedVersions));}catch(e){}
+initHomePage();refreshDlUi();
 }
 
 
@@ -3134,21 +3317,50 @@ mst.className='setting-status manual';
 }
 
 var memoryTimer=null;
+function scheduleMemorySave(val){
+if(memoryTimer)clearTimeout(memoryTimer);
+memoryTimer=setTimeout(function(){try{Android.setMemory(val);}catch(e){}},250);
+}
 function onMemoryChange(v,fromSlider){
 const ms=document.getElementById('memorySlider');
 const mi=document.getElementById('memoryInput');
 const max=ms?parseInt(ms.max):8192;
+if(fromSlider){
 let val=parseInt(v);
 if(isNaN(val))return;
-if(val<512)val=512;
-if(val>max)val=max;
-if(ms)ms.value=val;
+val=Math.max(512,Math.min(max,val));
 if(mi)mi.value=val;
 setMemoryStatus(false,val);
-if(memoryTimer)clearTimeout(memoryTimer);
-memoryTimer=setTimeout(function(){
-try{Android.setMemory(val);}catch(e){}
-},250);
+scheduleMemorySave(val);
+return;
+}
+// 手动输入：允许全选删空、允许中间态，不回写输入框（以前每次 oninput 都回写，导致删不掉）
+const raw=String(v==null?'':v).trim();
+if(raw===''){setMemoryStatus(true,0);return;}
+const val=parseInt(raw,10);
+if(isNaN(val))return;
+if(ms)ms.value=Math.max(512,Math.min(max,val));
+setMemoryStatus(false,val);
+if(val>=512&&val<=max)scheduleMemorySave(val);
+}
+// 输入框失焦 / 点键盘“前往”时结算：空或超出范围就回到自动分配
+function commitMemoryInput(){
+const mi=document.getElementById('memoryInput');
+const ms=document.getElementById('memorySlider');
+if(!mi)return;
+const max=ms?parseInt(ms.max):8192;
+const raw=String(mi.value||'').trim();
+const val=parseInt(raw,10);
+if(raw===''||isNaN(val)||val<512||val>max){
+resetMemory();
+return;
+}
+mi.value=val;
+setMemoryStatus(false,val);
+scheduleMemorySave(val);
+}
+function memoryEnter(e){
+if(e&&(e.key==='Enter'||e.keyCode===13)){if(e.preventDefault)e.preventDefault();commitMemoryInput();if(document.activeElement)document.activeElement.blur();}
 }
 
 function resetMemory(){
@@ -3197,9 +3409,13 @@ var d=m.deps[k];
 sub+='<div class="mv-dep" data-id="'+escAttr(d.id)+'" data-title="'+escAttr(d.title||'')+'">'+(d.icon?'<img src="'+escAttr(d.icon)+'" alt="">':'')+'<span>'+escHtml(d.title||d.id)+'</span></div>';
 }
 }
-var irisWarn=(m.type==='mod'&&/(^|-)iris/i.test(String(m.name))&&String(currentVersion||'').indexOf('26.3')>=0);
+var xyWarn='';
+if(m.type==='mod'&&String(currentVersion||'').indexOf('26.3')>=0){
+if(/(^|-)iris/i.test(String(m.name)))xyWarn=zh?'Iris 无法匹配最新版 26.3，请切换版本':'Iris is not compatible with 26.3, switch version';
+else if(/(^|-)sodium/i.test(String(m.name)))xyWarn=zh?'Sodium 无法匹配最新版 26.3，请切换版本':'Sodium is not compatible with 26.3, switch version';
+}
 html+='<div class="mods-row'+(m.enabled?'':' disabled')+'" data-name="'+escAttr(m.name)+'" data-on="'+(m.enabled?1:0)+'">'+
-'<div class="mods-row-name">'+escHtml(disp)+(bad?'<span class="mod-incompat">'+(zh?'与当前所选世界不兼容':'Incompatible')+'</span>':'')+(irisWarn?'<span class="mod-incompat">'+(zh?'26.3 会黑屏':'Black screen on 26.3')+'</span>':'')+(tlabel?'<span class="mods-meta">'+tlabel+'</span>':'')+((m.loader||m.game)?'<span class="mods-meta">'+escHtml((m.loader||'')+(m.game?' / '+m.game:''))+'</span>':'')+
+'<div class="mods-row-name">'+escHtml(disp)+(bad?'<span class="mod-incompat">'+(zh?'与当前所选世界不兼容':'Incompatible')+'</span>':'')+(xyWarn?'<span class="mod-incompat">'+xyWarn+'</span>':'')+(tlabel?'<span class="mods-meta">'+tlabel+'</span>':'')+((m.loader||m.game)?'<span class="mods-meta">'+escHtml((m.loader||'')+(m.game?' / '+m.game:''))+'</span>':'')+
 '<div class="mods-row-size">'+modSizeText(m.size)+'</div>'+(sub?'<div class="mods-row-sub">'+sub+'</div>':'')+'</div>'+
 '<button class="mods-row-btn mods-toggle">'+(m.enabled?(zh?'禁用':'Off'):(zh?'启用':'On'))+'</button>'+
 '<button class="mods-row-btn del mods-del">'+(zh?'删除':'Del')+'</button>'+
@@ -3241,8 +3457,27 @@ var list=document.getElementById('fpList');
 var pEl=document.getElementById('fpPath');
 var m=document.getElementById('filePickerModal');
 if(m)m.classList.add('show');
+/* XYCL: 按用途切换标题与文件过滤，皮肤不再被模组过滤条件挡掉 */
+var titleEl=document.getElementById('fpTitle');
+if(titleEl){
+var tt=fpMode==='skin'?(zh?'选择皮肤图片':'Pick Skin Image')
+:(fpMode==='layout'?(zh?'选择键位文件':'Pick Layout File')
+:(zh?'选择模组文件':'Pick Mod File'));
+titleEl.textContent=tt;
+titleEl.setAttribute('data-zh',fpMode==='skin'?'选择皮肤图片':(fpMode==='layout'?'选择键位文件':'选择模组文件'));
+titleEl.setAttribute('data-en',fpMode==='skin'?'Pick Skin Image':(fpMode==='layout'?'Pick Layout File':'Pick Mod File'));
+}
 var res=null;
-try{res=parseJson(fpMode==='layout'?Android.listDirExt(path||'','json'):Android.listDir(path||''),null);}catch(e){res=null;}
+var kind=fpMode==='skin'?'skin':(fpMode==='layout'?'layout':'mod');
+try{
+if(fpMode==='layout'){
+res=parseJson(Android.listDirExt(path||'','json'),null);
+}else if(window.Android&&Android.listDirEx){
+res=parseJson(Android.listDirEx(path||'',kind),null);
+}else{
+res=parseJson(Android.listDir(path||''),null);
+}
+}catch(e){res=null;}
 if(!res||!res.ok){
 if(pEl)pEl.textContent=path||'';
 if(list){
@@ -3254,15 +3489,20 @@ for(var q=0;q<nodes0.length;q++)nodes0[q].onclick=function(){onFilePick(this.get
 return;
 }
 if(pEl)pEl.textContent=res.path||'';
+var cur=res.path||'';
+var dirs=res.dirs||[];
+var files=res.files||[];
 var html='';
-if(res.parent){
-html+='<div class="fp-item" data-act="up" data-p="'+escAttr(res.parent)+'"><span class="fp-ic">↑</span><span class="fp-name">'+'..'+'</span></div>';
+if(cur){
+var parent=res.parent||'';
+if(!parent&&cur.indexOf('/')>=0)parent=cur.substring(0,cur.lastIndexOf('/'));
+html+='<div class="fp-item" data-act="up" data-p="'+escAttr(parent)+'"><span class="fp-ic">↑</span><span class="fp-name">'+'..'+'</span></div>';
 }
-for(var i=0;i<res.dirs.length;i++){
-html+='<div class="fp-item" data-act="dir" data-p="'+escAttr((res.path||'')+'/'+res.dirs[i])+'"><span class="fp-ic">▸</span><span class="fp-name">'+escHtml(res.dirs[i])+'</span></div>';
+for(var i=0;i<dirs.length;i++){
+html+='<div class="fp-item" data-act="dir" data-p="'+escAttr(cur?cur+'/'+dirs[i]:dirs[i])+'"><span class="fp-ic">▸</span><span class="fp-name">'+escHtml(dirs[i])+'</span></div>';
 }
-for(var k=0;k<res.files.length;k++){
-html+='<div class="fp-item" data-act="file" data-p="'+escAttr((res.path||'')+'/'+res.files[k])+'"><span class="fp-ic">▪</span><span class="fp-name">'+escHtml(res.files[k])+'</span></div>';
+for(var k=0;k<files.length;k++){
+html+='<div class="fp-item" data-act="file" data-p="'+escAttr(cur?cur+'/'+files[k]:files[k])+'"><span class="fp-ic">▪</span><span class="fp-name">'+escHtml(files[k])+'</span></div>';
 }
 if(!html)html='<div class="fp-item"><span class="fp-name">'+(zh?'空文件夹':'Empty folder')+'</span></div>';
 list.innerHTML=html;
@@ -3289,6 +3529,17 @@ playSound('click.mp4');
 if(fpMode==='layout'){
 try{Android.importControlPath(p);}catch(e){}
 showToast((zh?'键位已导入：':'Layout imported: ')+name,'complete');
+return;
+}
+if(fpMode==='skin'){
+var skinRes='';
+try{skinRes=Android.importSkinPath(p)||'';}catch(e){skinRes='';}
+if(skinRes&&skinRes.indexOf('失败')<0&&skinRes.indexOf('找不到')<0&&skinRes.indexOf('为空')<0){
+showToast((zh?'皮肤已导入：':'Skin imported: ')+skinRes,'complete');
+}else{
+showToast((zh?'导入失败：':'Import failed: ')+(skinRes||name),'error');
+}
+setTimeout(loadSkins,200);
 return;
 }
 try{Android.importModPath(p);}catch(e){}
@@ -3423,7 +3674,9 @@ var XY_UPDATE_URLS = [
 ];
 var XY_UPDATE_URL = XY_UPDATE_URLS[0];
 var xyLatestVersion = '';
-var XY_APP_VERSION = '2.0.0';
+var xyLatestRaw = '';   /* 原始 github 直链，交给 Java 端拼镜像 */
+var xyLatestSize = 0;   /* Release 资产字节数，用于校验是否下全 */
+var XY_APP_VERSION = '0.00.0';
 var XY_UPDATE_MODE_KEY = 'xyUpdateMode';
 var XY_UPDATE_LAST_KEY = 'xyUpdateLastCheck';
 
@@ -3438,7 +3691,7 @@ return XY_APP_VERSION;
 
 function applyAppVersion(){
 var el = document.getElementById('aboutVersionText');
-if(el) el.textContent = 'v' + xyAppVersion();
+if(el) el.textContent = 'V' + xyAppVersion();
 }
 
 /* 更新模式：auto 自动（启动时直接更新）/ manual 手动（弹框问是否更新），默认手动 */
@@ -3523,22 +3776,35 @@ if(!txt || txt.length <= 4 || txt.replace(/\s/g,'').charAt(0) !== '{') return nu
 var j = null;
 try{ j = JSON.parse(txt); }catch(e){ j = null; }
 if(!j) return null;
+var rawLink = '';
+var apkSize = 0;
 if(j.assets && j.assets.length){
+var pick = null, fallback = null;
 for(var ai = 0; ai < j.assets.length; ai++){
 var asset = j.assets[ai];
-if(asset && asset.name && XY_PKG_RE.test(asset.name)){
-j.version = j.version || j.tag_name || j.name || '';
-j.url = j.url || asset.browser_download_url || '';
-if(!j.notes) j.notes = j.body || '';
-break;
+if(XY_IS_IOS){
+if(asset && asset.name && XY_PKG_RE.test(asset.name)) pick = asset;
+}else{
+if(!asset || !asset.name || !/\.apk$/i.test(asset.name)) continue;
+if(!fallback) fallback = asset;
+if(/^XYCL\.apk$/i.test(asset.name)){ pick = asset; break; }
 }
+}
+if(!pick) pick = fallback;
+if(pick){
+j.version = j.version || j.tag_name || j.name || '';
+j.url = j.url || pick.browser_download_url || '';
+rawLink = pick.browser_download_url || '';
+apkSize = parseInt(pick.size, 10) || 0;
+if(!j.notes) j.notes = j.body || '';
 }
 }
 var latest = j.version || j.tag_name || j.tag || j.latest || '';
 var link = j.url || j.html_url || j.download || j.download_url || j.apk || '';
 if(!latest || !link) return null;
+if(!rawLink) rawLink = link;
 if(!XY_IS_IOS && /^https:\/\/github\.com\//i.test(link)) link = XY_GH_PROXY + link;
-return { latest: String(latest), link: link, notes: j.notes || j.body || j.changelog || j.desc || '' };
+return { latest: String(latest), link: link, raw: rawLink, size: apkSize, notes: j.notes || j.body || j.changelog || j.desc || '' };
 }
 function step(){
 if(idx >= urls.length){ cb(null); return; }
@@ -3557,6 +3823,8 @@ step();
 function xyShowManualUpdate(info){
 window.__updateLink = info.link;
 xyLatestVersion = info.latest;
+xyLatestRaw = info.raw || info.link || '';
+xyLatestSize = info.size || 0;
 var mv = document.getElementById('updateVerText');
 if(mv) mv.textContent = 'v' + info.latest;
 var m = document.getElementById('updateModal');
@@ -3586,12 +3854,18 @@ if(m) m.classList.remove('show');
 function autoCheckUpdate(){
 xyFetchLatest(function(info){
 if(!info) return;
+if(xySkipLegacyRelease(info.latest)) return;
 if(!xyVerNewer(info.latest, xyAppVersion())) return;
 window.__updateLink = info.link;
 xyLatestVersion = info.latest;
 if(XY_IS_IOS){ xyShowManualUpdate(info); return; }
+xyLatestRaw = info.raw || info.link || '';
+xyLatestSize = info.size || 0;
 if(getUpdateMode() !== 'auto'){ xyShowManualUpdate(info); return; }
 xyShowAutoUpdate(info.latest);
+try{
+if(window.Android && Android.updateDownload2){ Android.updateDownload2(xyLatestRaw || info.link, info.latest, String(xyLatestSize || 0)); return; }
+}catch(e){}
 try{
 if(window.Android && Android.updateDownload){ Android.updateDownload(info.link, info.latest); return; }
 }catch(e){}
@@ -3615,6 +3889,12 @@ if(a[i] > b[i]) return true;
 if(a[i] < b[i]) return false;
 }
 return false;
+}
+
+function xySkipLegacyRelease(v){
+if(!XY_IS_IOS) return false;
+var cv = xyParseVer(xyAppVersion()), lv = xyParseVer(v);
+return !!(cv && lv && cv[0] === 0 && lv[0] >= 1);
 }
 
 /* ===== XYCL 版本介绍：关于卡片「介绍」→ 选版本 → 确定 → 看该版本介绍 ===== */
@@ -3672,6 +3952,7 @@ function xyIntroBuildList(releases){
     if(!r) return;
     var tag = xyIntroVer(r.tag_name || r.version || r.tag);
     if(!tag) return;
+    if(xySkipLegacyRelease(tag)) return;
     for(var i = 0; i < out.length; i++){ if(out[i].tag === tag) return; }
     out.push({ tag: tag, body: xyIntroBodyOf(tag, r.body || '') });
   });
@@ -3829,6 +4110,7 @@ showToast(currentLang==='zh'?'更新包正在下载，请稍候':'Update is down
 }
 
 function xyUpdateProgress(pct, done, total){
+xyTouchBusy();
 if(typeof done !== 'number' || done < 0) done = 0;
 var txt;
 if(pct >= 0){ txt = (currentLang==='zh'?'正在下载更新 ':'Downloading update ') + pct + '%'; }
@@ -3892,6 +4174,13 @@ return;
 showToast(currentLang==='zh'?'iOS 版无法直接安装，请在 GitHub Release 下载 ipa':'iOS cannot install directly; download the ipa from GitHub Releases','warning');
 return;
 }
+var raw = xyLatestRaw || u;
+try{
+if(window.Android && Android.updateDownload2){
+Android.updateDownload2(raw, xyLatestVersion || '', String(xyLatestSize || 0));
+return;
+}
+}catch(e){}
 try{
 if(window.Android && Android.updateDownload){
 Android.updateDownload(u, xyLatestVersion || '');
@@ -3979,7 +4268,11 @@ function applyBackground(st){
 var layer=document.getElementById('appBg');
 if(!layer)return;
 bgState=st;
-if(document.body){if(st&&st.path)document.body.classList.add('has-bg');else document.body.classList.remove('has-bg');}
+if(document.body){
+ if(st&&st.path)document.body.classList.add('has-bg');else document.body.classList.remove('has-bg');
+ /* XYCL: 视频背景单独打标记，CSS 据此把大面积 backdrop-filter 的模糊半径降档，避免渲染线程被拖死。 */
+ if(st&&st.path&&st.kind==='video')document.body.classList.add('bg-video');else document.body.classList.remove('bg-video');
+}
 var status=document.getElementById('bgStatus');
 if(!st||!st.path){
 layer.innerHTML='';layer.style.display='none';
@@ -3997,6 +4290,54 @@ layer.innerHTML='<img id="appBgMedia" src="'+escAttr(st.path)+'" style="transfor
 }
 if(status){status.setAttribute('data-zh','已设置自定义背景');status.textContent='已设置自定义背景';status.setAttribute('data-en','Custom background set');}
 }
+/* XYCL: 视频背景会一直解码并上传纹理，下载/安装时再叠加模糊会明显掉帧甚至看起来“卡死”。
+   繁忙时段给 body 加 busy 类降低模糊；页面切到后台时暂停视频省电，回来再续播。 */
+var xyBgBusyTimer=null;
+function xyBgPause(){var v=document.getElementById('appBgMedia');if(v&&v.tagName==='VIDEO'){try{v.pause();}catch(e){}}}
+function xyBgResume(){if(document.hidden)return;var v=document.getElementById('appBgMedia');if(v&&v.tagName==='VIDEO'){try{if(v.paused)v.play();}catch(e){}}}
+function xyTouchBusy(){
+ if(!document.body)return;
+ document.body.classList.add('busy');
+ /* 视频背景在下载/安装期间先暂停：省下解码和纹理上传，进度界面才不会被拖住；
+    忙完 2.5 秒没有新的进度就自动续播，用户看到的还是原来的动态背景。 */
+ if(document.body.classList.contains('bg-video'))xyBgPause();
+ if(xyBgBusyTimer)clearTimeout(xyBgBusyTimer);
+ xyBgBusyTimer=setTimeout(function(){
+  document.body.classList.remove('busy');
+  if(document.body.classList.contains('bg-video'))xyBgResume();
+ },2500);
+}
+document.addEventListener('visibilitychange',function(){if(document.hidden)xyBgPause();else xyBgResume();});
+/* XYCL: 渲染看门狗。壁纸（尤其视频）+ 大面积 backdrop-filter 会把 WebView 合成线程拖住，
+   表现是「装完壁纸整个启动器卡死、点哪都没反应」。这里用 requestAnimationFrame 量帧间隔，
+   连续 5 秒没画出新帧就自动切轻量模式（关模糊、换不透明底、暂停视频）并写 UI 日志。 */
+var xyWatchStarted=false,xyLastFrame=Date.now(),xyLiteHits=0;
+function xyLiteSwitch(gap){
+if(!document.body)return;
+if(document.body.classList.contains('lite-bg'))return;
+document.body.classList.add('lite-bg');
+xyLiteHits++;
+try{xyBgPause();}catch(e){}
+try{if(typeof uiLog==='function')uiLog('bg-stall gap='+gap+'ms -> lite-bg #'+xyLiteHits);}catch(e){}
+try{showToast(currentLang==='zh'?'壁纸占用过高，已自动切换为轻量显示':'Wallpaper too heavy — switched to lite mode','warning');}catch(e){}
+}
+function xyStartFrameWatch(){
+if(xyWatchStarted)return;xyWatchStarted=true;xyLastFrame=Date.now();
+function tick(){
+requestAnimationFrame(function(){
+var now=Date.now();
+if(document.hidden){xyLastFrame=now;return tick();}
+var gap=now-xyLastFrame;
+xyLastFrame=now;
+if(gap>5000&&document.body.classList.contains('has-bg'))xyLiteSwitch(gap);
+tick();
+});
+}
+tick();
+}
+document.addEventListener('DOMContentLoaded',function(){try{xyStartFrameWatch();}catch(e){}});
+setTimeout(function(){try{xyStartFrameWatch();}catch(e){}},1200);
+
 window.onBackgroundPicked=function(kind,path){
 if(!path)return;
 applyBackground({kind:kind,path:path});
@@ -4138,6 +4479,13 @@ el.classList.remove('active');
 el.querySelector('.loader-status').textContent=currentLang==='zh'?'可以添加':'Available';
 });
 currentLoader='';selectedLoaderVersion='';
+/* XYCL: 上次选过 Fabric 会留下「已选择匹配的 API」提示，换版本/换类型时它不会消失（用户反馈）。 */
+try{
+var tip=document.getElementById('fabricApiTip');
+if(tip)tip.style.display='none';
+var fb=document.getElementById('fabMenu');
+if(fb){var its=fb.querySelectorAll('.fab-menu-item');for(var i=0;i<its.length;i++)its[i].style.display='block';}
+}catch(e){}
 switchAppTab(null,'view-loader-select');
 }
 
@@ -4175,7 +4523,7 @@ if(viewId==='view-logs')refreshLogs();
 if(viewId==='view-support'){var agreed='';try{agreed=localStorage.getItem('xy_support_agreed')||'';}catch(e){}var sg=document.getElementById('supportGate');if(sg&&agreed!=='1')sg.classList.add('show');}
 if(viewId==='view-mod-download'){renderModList('');}
 if(viewId==='view-mods')loadMods();
-if(viewId==='view-settings'&&!isSettingsInitialized){initSettingsPage();isSettingsInitialized=true;}
+if(viewId==='view-settings'){loadSkins();if(!isSettingsInitialized){initSettingsPage();isSettingsInitialized=true;}}
 if(viewId==='view-multiplayer'){mpRefreshIp();mpLoadHistory();}
 }
 
@@ -4332,6 +4680,15 @@ if(pre)pre.textContent=''+(e&&e.message?e.message:e);
 }
 }
 
+// XYCL: 删除所有日志与缓存（不动 saves / mods / 账号）
+function clearLogsAndCache(){
+const zh=currentLang==='zh';
+let msg='';
+try{msg=Android.clearCache?String(Android.clearCache()||''):'';}catch(e){showToast(''+(e&&e.message?e.message:e),'error');return;}
+showToast(zh?('已删除缓存'+(msg?'（'+msg+'）':'')):('Cache cleared'+(msg?' ('+msg+')':'')),'success');
+try{refreshLogs();}catch(e){}
+}
+
 function shareCurrentLog(){
 const zh=(currentLang==='zh');
 if(!currentLogPath){showToast(zh?'请先选择一个日志':'Select a log first','error');return;}
@@ -4344,7 +4701,7 @@ function shareLogPath(path){
 const zh=(currentLang==='zh');
 try{
 if(!(window.Android&&Android.shareLog)){showToast(zh?'当前环境不支持':'Not supported','error');return;}
-showToast(zh?'正在打包日志...':'Packing logs...','info');
+showToast(zh?'正在打包日志...':'Packing logs...','success');
 Android.shareLog(path);
 }catch(e){
 showToast(''+(e&&e.message?e.message:e),'error');
@@ -4354,7 +4711,7 @@ showToast(''+(e&&e.message?e.message:e),'error');
 window.onLogShared=function(ok,msg){
 const zh=(currentLang==='zh');
 if(ok){
-showToast(zh?'日志已生成，选择微信发送给开发者':'Log ready, send it via WeChat','success');
+/* XYCL: 只保留“正在打包日志...”这一条绿色提示，打包完成后不再弹第二条 */
 }else{
 showToast((zh?'分享失败: ':'Share failed: ')+msg,'error');
 }
@@ -4415,6 +4772,7 @@ try{applyAppVersion();}catch(e){}
 try{xyRefreshNewsBadge();}catch(e){}
 try{refreshUpdatePrefsUi();}catch(e){}
 setTimeout(function(){try{autoCheckUpdate();}catch(e){}},1200);
+setTimeout(function(){try{xyMigrateCheck();}catch(e){}},2600);
 setTimeout(function(){
 try{
 try{xyShowStartupFailure();}catch(e){}
@@ -4426,9 +4784,139 @@ if(m)m.classList.add('show');
 },600);
 };
 
+/* XYCL: 异常退出时点「分享日志」直接拉起系统分享（华为分享），不再跳日志页 */
+function xyCrashShareLogs(){
+closeCrashModal();
+try{shareAllLogs();}catch(e){showToast(currentLang==='zh'?'分享失败':'Share failed','error');}
+}
+/* XYCL: 游戏 90 秒没出画面被 Java 看门狗结束，回启动器时弹这个 */
+function xyRenderTimeout(){
+var t=document.getElementById('startFailText');
+if(t)t.textContent=(currentLang==='zh'?'游戏 90 秒内没有出现画面，已经自动退出。\n常见原因：模组互不兼容、渲染器初始化失败、分配内存过小。\n可以点「查看日志」把日志发给我们。':'The game showed no picture within 90 seconds and was closed.\nCommon causes: mod conflicts, renderer init failure, too little RAM.');
+var fb=document.getElementById('startFailFixBtn');
+if(fb)fb.style.display='none';
+xyMissDeps=[];
+var m=document.getElementById('startFailModal');
+if(m)m.classList.add('show');
+}
 function closeCrashModal(){var m=document.getElementById('crashModal');if(m)m.classList.remove('show');}
 function closeStartFailModal(){var m=document.getElementById('startFailModal');if(m)m.classList.remove('show');}
+var XY_MIGRATE_TIP = "xyMigrateTip";
+var xyMigrateInfo = null;
+/* XYCL: 从 1.x 旧包（net.kdt.pojavlaunch.debug）把存档/模组/光影搬过来 */
+function xyFmtBytes(n){
+ n = Number(n) || 0;
+ if(n >= 1073741824) return (n / 1073741824).toFixed(2) + " GB";
+ if(n >= 1048576) return (n / 1048576).toFixed(1) + " MB";
+ if(n >= 1024) return (n / 1024).toFixed(0) + " KB";
+ return n + " B";
+}
+function xyMigrateFetch(){
+ try{ if(window.Android && Android.xyOldDataInfo) return JSON.parse(Android.xyOldDataInfo() || "{}"); }catch(e){}
+ return null;
+}
+function xyMigrateOpen(){
+ xyMigrateInfo = xyMigrateFetch();
+ var box = document.getElementById("migrateText");
+ var go = document.getElementById("migrateGoBtn");
+ var pw = document.getElementById("migrateProgWrap");
+ var zh = currentLang === "zh";
+ if(pw) pw.style.display = "none";
+ if(!xyMigrateInfo || !xyMigrateInfo.exists){
+  if(box) box.textContent = zh ? "没有找到旧版本（包名 net.kdt.pojavlaunch.debug，1.x 与 2.0.0 测试版都用这个包名）的数据目录。\n如果你一开始用的就是 2.0.2 及之后的版本，忽略这条即可。" : "No old-package data directory found.";
+  if(go) go.style.display = "none";
+ }else if(xyMigrateInfo.readable === false){
+  if(box) box.textContent = zh ? "检测到旧版本的数据，但读取它需要「所有文件访问权限」。\n点下面的「去授权」，在系统设置里打开权限，然后回到这里再点一次「开始导入」。" : "Old data found, but All files access is required.";
+  if(go){ go.style.display = ""; go.textContent = zh ? "去授权" : "Grant access"; }
+ }else{
+  if(box) box.textContent = zh ? ("检测到旧版本的数据：" + xyFmtBytes(xyMigrateInfo.bytes) + "，" + (xyMigrateInfo.files || 0) + " 个文件，其中存档 " + (xyMigrateInfo.saves || 0) + " 个。\n导入会把存档、模组、光影、设置复制到新版本；旧版本的数据不会被删除，同名文件会跳过不覆盖。") : "Old data found.";
+  if(go){ go.style.display = ""; go.textContent = zh ? "开始导入" : "Import now"; }
+ }
+ var m = document.getElementById("migrateModal");
+ if(m) m.classList.add("show");
+}
+function xyMigrateStart(){
+ var info = xyMigrateInfo || xyMigrateFetch();
+ var zh = currentLang === "zh";
+ if(!info || !info.exists){ showToast(zh ? "没有找到旧版本的数据" : "No old data found", "warning"); return; }
+ if(info.readable === false){
+  try{ if(window.Android && Android.requestAllFiles) Android.requestAllFiles(); }catch(e){}
+  showToast(zh ? "授权后回到启动器，再点一次「开始导入」" : "Grant access, then tap Import again", "info");
+  return;
+ }
+ var pw = document.getElementById("migrateProgWrap");
+ if(pw) pw.style.display = "";
+ var go = document.getElementById("migrateGoBtn");
+ if(go) go.style.display = "none";
+ var lb = document.getElementById("migrateLaterBtn");
+ if(lb){ lb.disabled = true; lb.style.opacity = "0.55"; }
+ try{ Android.xyMigrateOldData(); }catch(e){ showToast((zh ? "导入失败：" : "Import failed: ") + e, "error"); }
+}
+function xyMigrateProgress(pct, done, total){
+ xyTouchBusy();
+ var bar = document.getElementById("migrateBar");
+ if(bar) bar.style.width = Math.max(0, Math.min(100, pct)) + "%";
+ var el = document.getElementById("migratePct");
+ if(el) el.textContent = pct + "%  ·  " + xyFmtBytes(done) + " / " + xyFmtBytes(total);
+}
+function xyMigrateDone(ok, msg){
+ var zh = currentLang === "zh";
+ var bar = document.getElementById("migrateBar");
+ if(bar && ok) bar.style.width = "100%";
+ var lb = document.getElementById("migrateLaterBtn");
+ if(lb){ lb.disabled = false; lb.style.opacity = ""; }
+ if(ok){
+  try{ localStorage.setItem(XY_MIGRATE_TIP, "1"); }catch(e){}
+  showToast(zh ? "导入完成，存档和模组已经搬过来了" : "Import finished", "complete");
+  try{ loadMods(); }catch(e){}
+  setTimeout(closeMigrateModal, 600);
+ }else{
+  var go = document.getElementById("migrateGoBtn");
+  if(go) go.style.display = "";
+  showToast((zh ? "导入失败：" : "Import failed: ") + (msg || ""), "error");
+ }
+}
+function closeMigrateModal(){ var m = document.getElementById("migrateModal"); if(m) m.classList.remove("show"); }
+function xyMigrateLater(){
+ try{ localStorage.setItem(XY_MIGRATE_TIP, "1"); }catch(e){}
+ closeMigrateModal();
+}
+function xyMigrateCheck(){
+ var info = xyMigrateFetch();
+ if(!info || !info.exists) return;
+ if(info.migrated) return;
+ var tip = "";
+ try{ tip = localStorage.getItem(XY_MIGRATE_TIP) || ""; }catch(e){}
+ if(tip === "1") return;
+ if((info.ownSaves || 0) > 0 && (info.saves || 0) > 0) return;
+ xyMigrateOpen();
+}
 var xyStartFailShown=false;
+var xyMissDeps=[];
+/* XYCL: 从启动失败原因里抠出缺少的前置模组 id，供“去装缺少的前置”一键搜索 */
+function xyParseMissDeps(reason){
+ var ids=[],m=null;
+ var re1=/Install[ \t]+([A-Za-z0-9_\-]+)/g;
+ while((m=re1.exec(reason))){if(ids.indexOf(m[1])<0)ids.push(m[1]);}
+ var re2=/requires any version of[ \t]+([A-Za-z0-9_\-]+)/g;
+ while((m=re2.exec(reason))){if(ids.indexOf(m[1])<0)ids.push(m[1]);}
+ return ids;
+}
+var XY_DEP_SLUG={'yacl':'yacl','yet_another_config_lib_v3':'yacl','cloth-config':'cloth-config','cloth-config2':'cloth-config','clothconfig':'cloth-config','fabric-api':'fabric-api','architectury':'architectury-api','geckolib':'geckolib','patchouli':'patchouli','trinkets':'trinkets','midnightlib':'midnightlib','owo-lib':'owo-lib','modmenu':'modmenu','sodium':'sodium','iris':'iris','indium':'indium','lithium':'lithium','fabric-language-kotlin':'fabric-language-kotlin','cardinal-components-api':'cardinal-components-api','balm':'balm','resourceful-config':'resourceful-config','fzzy-config':'fzzy-config','moderner-beta':'moderner-beta','puzzles-lib':'puzzles-lib','supermartijn642configlib':'supermartijn642s-config-lib'};
+function crashGoFixDeps(){
+ var q='';
+ for(var i=0;i<xyMissDeps.length;i++){
+  var id=xyMissDeps[i];
+  var s=XY_DEP_SLUG[id]||XY_DEP_SLUG[String(id).toLowerCase()]||id;
+  if(s){q=s;break;}
+ }
+ closeStartFailModal();
+ switchAppTab(null,'view-mod-download');
+ var inp=document.getElementById('modSearchInput');
+ if(inp)inp.value=q;
+ try{renderModList(q);}catch(e){}
+ if(q)showToast((currentLang==='zh'?'搜索缺少的模组：':'Searching: ')+q,'info');
+}
 function xyShowStartupFailure(){
  if(xyStartFailShown)return;
  var reason='';
@@ -4439,6 +4927,9 @@ function xyShowStartupFailure(){
  xyStartFailShown=true;
  var t=document.getElementById('startFailText');
  if(t)t.textContent='模组加载失败：\n'+reason;
+ xyMissDeps=xyParseMissDeps(reason);
+ var fb=document.getElementById('startFailFixBtn');
+ if(fb)fb.style.display=xyMissDeps.length?'':'none';
  var m=document.getElementById('startFailModal');
  if(m)m.classList.add('show');
 }
@@ -4499,6 +4990,7 @@ else if(id==='updateModal')closeUpdateModal();
 else if(id==='introPickModal')closeIntroPick();
 else if(id==='introModal')closeIntroModal();
 else if(id==='updatePrefModal')closeUpdatePrefs();
+else if(id==='migrateModal')closeMigrateModal();
 }
 
 function clearDlChips(id){
