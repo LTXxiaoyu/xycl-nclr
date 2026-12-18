@@ -211,6 +211,13 @@ body.dark-mode .custom-select-list,body.dark-mode .dl-list,body.dark-mode .acc-l
 .mc-mod-card{flex-direction:column;align-items:flex-start;}
 .mc-mod-card .download-btn{width:100%;margin-top:10px;}
 }
+@media (min-width:900px) and (min-height:600px){
+.app-sidebar{width:96px;padding:0;}
+.sidebar-item{flex:1 1 0;min-height:0;padding:0;}
+.sidebar-item.active{border-right-width:4px;}
+.sidebar-icon{width:28px;height:28px;margin-bottom:8px;}
+.sidebar-text{font-size:12px;line-height:1.2;}
+}
 
 .setting-note{font-size:12px;color:#e53e3e;font-weight:bold;margin-top:10px;}
 .dl-scroll{max-height:180px;overflow-y:auto;}
@@ -824,6 +831,7 @@ body.has-bg.dark-mode .mp-ip{background:rgba(20,20,20,.3);}}
 <span class="sidebar-text" data-zh="设置" data-en="Settings">设置</span>
 </div>
 <div class="sidebar-item" id="sidebar-support" onclick="switchAppTab(this,'view-support')">
+<svg class="sidebar-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20.84 4.61a5.5 5.5 0 0 0-7.78 0L12 5.67l-1.06-1.06a5.5 5.5 0 0 0-7.78 7.78l1.06 1.06L12 21.23l7.78-7.78 1.06-1.06a5.5 5.5 0 0 0 0-7.78z"></path></svg>
 <span class="sidebar-text" data-zh="支持我们" data-en="Support">支持我们</span>
 </div>
 </aside>
@@ -1260,7 +1268,7 @@ body.has-bg.dark-mode .mp-ip{background:rgba(20,20,20,.3);}}
 <div class="settings-card">
 <div class="setting-header">
 <div class="setting-title" data-zh="关于 XYCL启动器" data-en="About XYCL Launcher">关于 XYCL启动器</div>
-<div class="setting-value-group"><span id="aboutVersionText" style="font-size:14px;font-weight:bold;color:var(--primary);">V0.00.1</span></div>
+<div class="setting-value-group"><span id="aboutVersionText" style="font-size:14px;font-weight:bold;color:var(--primary);">V0.00.2</span></div>
 </div>
 <div style="display:flex;gap:10px;margin-top:10px;">
 <button class="check-update-btn" style="flex:1;" onclick="openUpdatePrefs()" data-zh="更新" data-en="Updates">更新</button>
@@ -1550,6 +1558,7 @@ loadAccount();
 initStartupSettings();
 updateLanguageUI(currentLang);
 initHomePage();
+try{xyEnsurePage('startup');}catch(e){}
 },300);
 }else{percentText.textContent=p+'%';}
 },40);
@@ -3686,7 +3695,7 @@ var XY_UPDATE_URL = XY_UPDATE_URLS[0];
 var xyLatestVersion = '';
 var xyLatestRaw = '';   /* 原始 github 直链，交给 Java 端拼镜像 */
 var xyLatestSize = 0;   /* Release 资产字节数，用于校验是否下全 */
-var XY_APP_VERSION = '0.00.1';
+var XY_APP_VERSION = '0.00.2';
 var XY_UPDATE_MODE_KEY = 'xyUpdateMode';
 var XY_UPDATE_LAST_KEY = 'xyUpdateLastCheck';
 
@@ -4317,7 +4326,10 @@ function xyTouchBusy(){
   if(document.body.classList.contains('bg-video'))xyBgResume();
  },2500);
 }
-document.addEventListener('visibilitychange',function(){if(document.hidden)xyBgPause();else xyBgResume();});
+document.addEventListener('visibilitychange',function(){if(document.hidden)xyBgPause();else{xyBgResume();setTimeout(function(){try{xyEnsurePage('visible');}catch(e){}},300);}});
+window.addEventListener('pageshow',function(){setTimeout(function(){try{xyEnsurePage('pageshow');}catch(e){}},150);});
+window.addEventListener('error',function(e){try{if(e&&e.message)uiLog('JS错误: '+e.message+' @'+(e.filename||'')+':'+(e.lineno||0));}catch(x){}});
+window.addEventListener('unhandledrejection',function(e){try{var r=e&&e.reason;uiLog('JS未处理拒绝: '+(r&&r.message?r.message:r));}catch(x){}});
 /* XYCL: 渲染看门狗。壁纸（尤其视频）+ 大面积 backdrop-filter 会把 WebView 合成线程拖住，
    表现是「装完壁纸整个启动器卡死、点哪都没反应」。这里用 requestAnimationFrame 量帧间隔，
    连续 5 秒没画出新帧就自动切轻量模式（关模糊、换不透明底、暂停视频）并写 UI 日志。 */
@@ -4509,6 +4521,14 @@ renderVersionList();
 function filterVersions(){renderVersionList();}
 
 function switchAppTab(el,viewId){
+var target=document.getElementById(viewId);
+if(!target||!target.classList.contains('view-page')){
+uiLog('switchAppTab missing view: '+viewId);
+viewId='view-home';
+target=document.getElementById('view-home');
+if(!target)return;
+el=null;
+}
 document.querySelectorAll('.sidebar-item').forEach(function(i){i.classList.remove('active');});
 if(el){el.classList.add('active');}
 else{
@@ -4519,7 +4539,10 @@ if(si)si.classList.add('active');
 else{var hi=document.getElementById('sidebar-home');if(hi)hi.classList.add('active');}
 }
 document.querySelectorAll('.view-page').forEach(function(p){p.classList.remove('active');});
-document.getElementById(viewId).classList.add('active');
+target.classList.add('active');
+var main=document.querySelector('.app-main-content');
+if(main)main.scrollTop=0;
+try{
 const fabBtn=document.getElementById('fabBtn');
 const fabMenu=document.getElementById('fabMenu');
 if(fabMenu) fabMenu.classList.remove('show');
@@ -4535,6 +4558,43 @@ if(viewId==='view-mod-download'){renderModList('');}
 if(viewId==='view-mods')loadMods();
 if(viewId==='view-settings'){loadSkins();if(!isSettingsInitialized){initSettingsPage();isSettingsInitialized=true;}}
 if(viewId==='view-multiplayer'){mpRefreshIp();mpLoadHistory();}
+}catch(err){uiLog('switchAppTab hook error '+viewId+': '+err);}
+uiLog('tab '+viewId);
+}
+function xyRefreshMain(resetScroll){
+var main=document.querySelector('.app-main-content');
+if(!main)return;
+if(resetScroll)main.scrollTop=0;
+var d=main.style.display;
+main.style.display='none';
+void main.offsetHeight;
+main.style.display=d;
+}
+function xyEnsurePage(reason){
+var app=document.getElementById('app-container');
+if(!app||!app.classList.contains('visible'))return '';
+var list=document.querySelectorAll('.view-page.active');
+var active=null;
+for(var i=0;i<list.length;i++){
+var r=list[i].getBoundingClientRect();
+if(r.width>1&&r.height>1){active=list[i];break;}
+}
+if(!active){
+var old=[];
+for(var j=0;j<list.length;j++)old.push(list[j].id);
+document.querySelectorAll('.view-page').forEach(function(p){p.classList.remove('active');});
+var home=document.getElementById('view-home');
+if(home)home.classList.add('active');
+document.querySelectorAll('.sidebar-item').forEach(function(i){i.classList.remove('active');});
+var sh=document.getElementById('sidebar-home');
+if(sh)sh.classList.add('active');
+var main=document.querySelector('.app-main-content');
+if(main)main.scrollTop=0;
+uiLog('xyEnsurePage restored home ('+reason+'): '+(old.join(',')||'none'));
+active=home;
+}
+if(active&&(reason==='resume'||reason==='game'||reason==='visible'))xyRefreshMain(reason==='game');
+return active?active.id:'';
 }
 
 function quickLoad(version){

@@ -150,7 +150,12 @@ static NSString *const kXYStyle = @"(function(){"
 
 // 与安卓 assets/ 里的前端保持一致：bundle 只带一份只读副本，首次启动同步到 Documents/xyweb，
 // 之后 UI 资源（背景/音效/图标）和 GAME_DIR 都在同一个可读目录里，方便以后热更新 HTML。
-static NSString *const kXYWebAssetsVersion = @"3";
+static NSString *XYWebAssetsVersion(void) {
+    NSDictionary *info = NSBundle.mainBundle.infoDictionary;
+    NSString *shortVersion = info[@"CFBundleShortVersionString"] ?: @"0";
+    NSString *build = info[@"CFBundleVersion"] ?: @"0";
+    return [NSString stringWithFormat:@"%@-%@", shortVersion, build];
+}
 
 - (NSString *)syncWebAssets {
     NSFileManager *fm = NSFileManager.defaultManager;
@@ -159,12 +164,12 @@ static NSString *const kXYWebAssetsVersion = @"3";
     NSString *marker = [webRoot stringByAppendingPathComponent:@".version"];
 
     NSString *current = [NSString stringWithContentsOfFile:marker encoding:NSUTF8StringEncoding error:nil];
+    NSString *wanted = XYWebAssetsVersion();
     if ([current stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet].length
-        && [[current stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet] isEqualToString:kXYWebAssetsVersion]) {
+        && [[current stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet] isEqualToString:wanted]) {
         return webRoot;
     }
 
-    [fm removeItemAtPath:webRoot error:nil];
     [fm createDirectoryAtPath:webRoot withIntermediateDirectories:YES attributes:nil error:nil];
 
     NSString *bundleRoot = [NSBundle mainBundle].resourcePath;
@@ -172,20 +177,24 @@ static NSString *const kXYWebAssetsVersion = @"3";
     NSArray<NSString *> *dirs = @[@"loader_icons", @"sounds", @"bg"];
     for (NSString *name in files) {
         NSString *src = [bundleRoot stringByAppendingPathComponent:name];
+        NSString *dst = [webRoot stringByAppendingPathComponent:name];
         if ([fm fileExistsAtPath:src]) {
-            [fm copyItemAtPath:src toPath:[webRoot stringByAppendingPathComponent:name] error:nil];
+            if ([fm fileExistsAtPath:dst]) [fm removeItemAtPath:dst error:nil];
+            [fm copyItemAtPath:src toPath:dst error:nil];
         } else {
             NSLog(@"[XYCL] web asset missing: %@", name);
         }
     }
     for (NSString *name in dirs) {
         NSString *src = [bundleRoot stringByAppendingPathComponent:name];
+        NSString *dst = [webRoot stringByAppendingPathComponent:name];
         if ([fm fileExistsAtPath:src]) {
-            [fm copyItemAtPath:src toPath:[webRoot stringByAppendingPathComponent:name] error:nil];
+            if ([fm fileExistsAtPath:dst]) [fm removeItemAtPath:dst error:nil];
+            [fm copyItemAtPath:src toPath:dst error:nil];
         }
     }
-    [kXYWebAssetsVersion writeToFile:marker atomically:YES encoding:NSUTF8StringEncoding error:nil];
-    NSLog(@"[XYCL] web assets synced to %@", webRoot);
+    [wanted writeToFile:marker atomically:YES encoding:NSUTF8StringEncoding error:nil];
+    NSLog(@"[XYCL] web assets synced %@ -> %@", wanted, webRoot);
     return webRoot;
 }
 
@@ -250,6 +259,7 @@ static NSString *const kXYWebAssetsVersion = @"3";
 
     [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(keyboardWillChange:) name:UIKeyboardWillChangeFrameNotification object:nil];
     [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(keyboardWillHide:) name:UIKeyboardWillHideNotification object:nil];
+    [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(applicationDidBecomeActive:) name:UIApplicationDidBecomeActiveNotification object:nil];
 }
 
 - (void)dealloc {
@@ -292,6 +302,27 @@ static NSString *const kXYWebAssetsVersion = @"3";
     [UIView animateWithDuration:0.2 animations:^{
         [self applyLayout];
     }];
+}
+
+#pragma mark - Page recovery
+
+- (void)applicationDidBecomeActive:(NSNotification *)note {
+    __weak XYCLWebViewController *weakSelf = self;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.25 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        XYCLWebViewController *strongSelf = weakSelf;
+        if (!strongSelf) return;
+        [strongSelf.webView evaluateJavaScript:@"window.xyEnsurePage && window.xyEnsurePage('resume')" completionHandler:nil];
+    });
+}
+
+- (void)resumePage:(NSString *)reason {
+    NSString *js = [NSString stringWithFormat:@"window.xyEnsurePage && window.xyEnsurePage('%@')", reason];
+    dispatch_async(dispatch_get_main_queue(), ^{
+        [self.webView evaluateJavaScript:js completionHandler:^(id result, NSError *error) {
+            if (error) NSLog(@"[XYCL] page check %@ failed: %@", reason, error);
+            else NSLog(@"[XYCL] page %@: %@", reason, result ?: @"");
+        }];
+    });
 }
 
 #pragma mark - WKUIDelegate
@@ -355,6 +386,11 @@ static NSString *const kXYWebAssetsVersion = @"3";
 
 #pragma mark - WKNavigationDelegate
 
+- (void)webView:(WKWebView *)webView didFinishNavigation:(WKNavigation *)navigation {
+    NSLog(@"[XYCL] webview loaded");
+    [self resumePage:@"loaded"];
+}
+
 - (void)webView:(WKWebView *)webView decidePolicyForNavigationAction:(WKNavigationAction *)navigationAction decisionHandler:(void (^)(WKNavigationActionPolicy))decisionHandler {
     NSURL *url = navigationAction.request.URL;
     if ([url.scheme isEqualToString:@"http"] || [url.scheme isEqualToString:@"https"]) {
@@ -369,6 +405,11 @@ static NSString *const kXYWebAssetsVersion = @"3";
 
 - (void)webView:(WKWebView *)webView didFailProvisionalNavigation:(WKNavigation *)navigation withError:(NSError *)error {
     NSLog(@"[XYCL] webview load failed: %@", error);
+}
+
+- (void)webViewWebContentProcessDidTerminate:(WKWebView *)webView {
+    NSLog(@"[XYCL] web content process terminated; reloading");
+    [webView reload];
 }
 
 #pragma mark - Public

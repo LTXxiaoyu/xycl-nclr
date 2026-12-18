@@ -713,6 +713,9 @@ static NSString *XYCLSoundURL(NSString *name) {
     int result = [NCLRGameLaunchCoordinator runFromWindow:self.controller.view.window resources:resources
                                                  gameHome:game sessionPath:sessionPath];
     [[NSFileManager defaultManager] removeItemAtPath:runningPath error:nil];
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.2 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        [self.controller evalJS:@"window.xyEnsurePage && window.xyEnsurePage('game')"];
+    });
     if (result != 0) {
         [self alertTitle:@"启动失败" message:@"引擎未接受启动请求，请重新登录或重新启动应用。"];
     }
@@ -1274,7 +1277,7 @@ static NSString *XYCLSoundURL(NSString *name) {
     }
     if ([method isEqualToString:@"getAppVersion"]) {
         NSString *version = [NSBundle.mainBundle objectForInfoDictionaryKey:@"CFBundleShortVersionString"];
-        return version.length ? version : @"0.00.0";
+        return version.length ? version : @"0.00.2";
     }
     if ([method isEqualToString:@"getSystemLang"]) {
         NSString *language = NSLocale.preferredLanguages.firstObject ?: @"";
