@@ -18,17 +18,6 @@
     self.window.windowLevel = UIWindowLevelNormal;
     [self.window makeKeyAndVisible];
     [[NCLRHardwareInput shared] start];
-    dispatch_async(dispatch_get_main_queue(), ^{
-        if ([NSUserDefaults.standardUserDefaults boolForKey:@"NCLRNetworkWarmupDone"]) return;
-        NSMutableURLRequest *request = [NSMutableURLRequest requestWithURL:[NSURL URLWithString:@"https://nclauncher.top/"]];
-        request.timeoutInterval = 3.0;
-        NSURLSession *session = [NSURLSession sessionWithConfiguration:NSURLSessionConfiguration.ephemeralSessionConfiguration];
-        [[session dataTaskWithRequest:request completionHandler:^(NSData *data, NSURLResponse *response, NSError *error) {
-            (void)data; (void)response; (void)error;
-            [session finishTasksAndInvalidate];
-            [NSUserDefaults.standardUserDefaults setBool:YES forKey:@"NCLRNetworkWarmupDone"];
-        }] resume];
-    });
 }
 - (void)sceneDidBecomeActive:(UIScene *)scene {
     NCLRRecoverGameAudio(@"returning to the foreground");

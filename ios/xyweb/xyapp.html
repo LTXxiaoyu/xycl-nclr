@@ -1196,7 +1196,7 @@ body.has-bg.dark-mode .mp-ip{background:rgba(20,20,20,.3);}}
 <div id="skinPathText" style="font-size:11.5px;color:var(--text-light);word-break:break-all;white-space:pre-line;margin:0 0 8px;"></div>
 <div style="display:flex;gap:8px;flex-wrap:wrap;">
 <button class="reset-btn" onclick="importSkin()" data-zh="导入皮肤图片" data-en="Import Skin PNG">导入皮肤图片</button>
-<button class="reset-btn" onclick="openSkinFolder()" data-zh="打开文件夹" data-en="Open Folder">打开文件夹</button>
+<button class="reset-btn" id="skinFolderBtn" onclick="openSkinFolder()" data-zh="打开文件夹" data-en="Open Folder">打开文件夹</button>
 </div>
 <div id="skinList" style="margin-top:8px;"></div>
 <div style="font-size:11.5px;color:var(--text-light);margin-top:8px;line-height:1.55;" data-zh="皮肤是 PNG 文件（64×64 或 64×32）。Java 版原版不读本地皮肤，需在游戏里装 CustomSkinLoader 这类皮肤模组才会显示。" data-en="Skins are PNG files (64x64 or 64x32). Vanilla Java Edition does not read local skins; install a skin mod such as CustomSkinLoader to use them in game.">皮肤是 PNG 文件（64×64 或 64×32）。Java 版原版不读本地皮肤，需在游戏里装 CustomSkinLoader 这类皮肤模组才会显示。</div>
@@ -1260,7 +1260,7 @@ body.has-bg.dark-mode .mp-ip{background:rgba(20,20,20,.3);}}
 <div class="settings-card">
 <div class="setting-header">
 <div class="setting-title" data-zh="关于 XYCL启动器" data-en="About XYCL Launcher">关于 XYCL启动器</div>
-<div class="setting-value-group"><span id="aboutVersionText" style="font-size:14px;font-weight:bold;color:var(--primary);">V0.00.0</span></div>
+<div class="setting-value-group"><span id="aboutVersionText" style="font-size:14px;font-weight:bold;color:var(--primary);">V0.00.1</span></div>
 </div>
 <div style="display:flex;gap:10px;margin-top:10px;">
 <button class="check-update-btn" style="flex:1;" onclick="openUpdatePrefs()" data-zh="更新" data-en="Updates">更新</button>
@@ -1784,10 +1784,20 @@ var btns=box.querySelectorAll('.skin-del');
 for(var j=0;j<btns.length;j++){btns[j].onclick=function(){deleteSkin(this.getAttribute('data-n'));};}
 }
 function importSkin(){
+if(window.Android&&Android.pickSkin){try{Android.pickSkin();return;}catch(e){}}
 fpMode='skin';
 if(window.Android&&Android.listDir){openFilePicker('');return;}
 showToast(currentLang==='zh'?'当前版本不支持导入':'Import not supported','error');
 }
+window.onSkinPicked=function(ok,value){
+if(!ok){
+if(value)showToast(currentLang==='zh'?('导入失败：'+value):('Import failed: '+value),'error');
+return;
+}
+try{loadSkins();}catch(e){}
+showToast((currentLang==='zh'?'皮肤已导入：':'Skin imported: ')+(value||''),'complete');
+try{playSound('click.mp4');}catch(e){}
+};
 function deleteSkin(name){
 if(!name)return;
 try{if(window.Android&&Android.deleteSkin)Android.deleteSkin(name);}catch(e){}
@@ -3676,7 +3686,7 @@ var XY_UPDATE_URL = XY_UPDATE_URLS[0];
 var xyLatestVersion = '';
 var xyLatestRaw = '';   /* 原始 github 直链，交给 Java 端拼镜像 */
 var xyLatestSize = 0;   /* Release 资产字节数，用于校验是否下全 */
-var XY_APP_VERSION = '0.00.0';
+var XY_APP_VERSION = '0.00.1';
 var XY_UPDATE_MODE_KEY = 'xyUpdateMode';
 var XY_UPDATE_LAST_KEY = 'xyUpdateLastCheck';
 
@@ -4769,6 +4779,7 @@ try{applyBackground(loadBgState());}catch(e){}
 try{loadMods();}catch(e){}
 setTimeout(function(){refreshDevModeUI();},300);
 try{applyAppVersion();}catch(e){}
+try{if(window.Android&&Android.pickSkin){var sfb=document.getElementById('skinFolderBtn');if(sfb)sfb.style.display='none';}}catch(e){}
 try{xyRefreshNewsBadge();}catch(e){}
 try{refreshUpdatePrefsUi();}catch(e){}
 setTimeout(function(){try{autoCheckUpdate();}catch(e){}},1200);

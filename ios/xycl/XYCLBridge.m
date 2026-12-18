@@ -16,6 +16,7 @@
 @property (nonatomic, strong) AVAudioPlayer *audioPlayer;
 @property (nonatomic, copy) NSString *pendingBackgroundKind;
 @property (nonatomic, assign) BOOL rustInstalling;
+@property (nonatomic, assign) BOOL pendingSkinPick;
 - (void)installLoader:(NSString *)loader mc:(NSString *)mc seq:(id)seq;
 - (void)openControlsEditor;
 - (void)notifyLoaderProgress:(id)seq percent:(NSInteger)percent label:(NSString *)label;
@@ -26,7 +27,9 @@
 - (NSString *)listDirectoryExJSON:(NSString *)path kind:(NSString *)kind;
 - (NSString *)listSkinsJSON;
 - (NSString *)importSkinAtPath:(NSString *)path;
+- (BOOL)copySkinFromPath:(NSString *)source fileName:(NSString **)outName error:(NSString **)outError;
 - (id)deleteSkinNamed:(NSString *)name;
+- (void)pickSkin;
 - (UIViewController *)topPresenter;
 - (void)alertTitle:(NSString *)title message:(NSString *)message;
 - (void)showPreparationMessage:(NSString *)message;
@@ -529,27 +532,42 @@ static NSString *XYCLSoundURL(NSString *name) {
 - (NSString *)importSkinAtPath:(NSString *)rawPath {
     NSString *text = [rawPath isKindOfClass:NSString.class] ? rawPath : @"";
     if (text.length == 0) return @"源文件为空";
-    NSString *source = XYCLResolvedPath(text);
+    NSString *name = nil;
+    NSString *error = nil;
+    if ([self copySkinFromPath:XYCLResolvedPath(text) fileName:&name error:&error]) return name;
+    return error ?: @"导入失败";
+}
+
+- (BOOL)copySkinFromPath:(NSString *)source fileName:(NSString **)outName error:(NSString **)outError {
     NSFileManager *fm = [NSFileManager defaultManager];
     BOOL isDirectory = NO;
-    if (![fm fileExistsAtPath:source isDirectory:&isDirectory] || isDirectory) return @"找不到这个文件";
+    if (source.length == 0 || ![fm fileExistsAtPath:source isDirectory:&isDirectory] || isDirectory) {
+        if (outError) *outError = @"找不到这个文件";
+        return NO;
+    }
     NSString *ext = source.pathExtension.lowercaseString;
     if (!([ext isEqualToString:@"png"] || [ext isEqualToString:@"jpg"] || [ext isEqualToString:@"jpeg"] || [ext isEqualToString:@"webp"])) {
-        return @"只支持 png / jpg / webp 图片";
+        if (outError) *outError = @"只支持 png / jpg / webp 图片";
+        return NO;
     }
     NSString *dir = [XYCLDocsPath() stringByAppendingPathComponent:@"skins"];
     NSError *error = nil;
     if (![fm createDirectoryAtPath:dir withIntermediateDirectories:YES attributes:nil error:&error]) {
-        return [NSString stringWithFormat:@"导入失败: %@", error.localizedDescription ?: @"无法创建目录"];
+        if (outError) *outError = [NSString stringWithFormat:@"导入失败: %@", error.localizedDescription ?: @"无法创建目录"];
+        return NO;
     }
-    NSString *dest = [dir stringByAppendingPathComponent:source.lastPathComponent];
-    if ([source isEqualToString:dest]) return source.lastPathComponent;
-    if ([fm fileExistsAtPath:dest]) [fm removeItemAtPath:dest error:nil];
-    NSError *copyError = nil;
-    if (![fm copyItemAtPath:source toPath:dest error:&copyError]) {
-        return [NSString stringWithFormat:@"导入失败: %@", copyError.localizedDescription ?: @"复制失败"];
+    NSString *name = source.lastPathComponent;
+    NSString *dest = [dir stringByAppendingPathComponent:name];
+    if (![source isEqualToString:dest]) {
+        if ([fm fileExistsAtPath:dest]) [fm removeItemAtPath:dest error:nil];
+        NSError *copyError = nil;
+        if (![fm copyItemAtPath:source toPath:dest error:&copyError]) {
+            if (outError) *outError = [NSString stringWithFormat:@"导入失败: %@", copyError.localizedDescription ?: @"复制失败"];
+            return NO;
+        }
     }
-    return source.lastPathComponent;
+    if (outName) *outName = name;
+    return YES;
 }
 
 - (id)deleteSkinNamed:(NSString *)name {
@@ -690,8 +708,11 @@ static NSString *XYCLSoundURL(NSString *name) {
             setenv("HORIZON_OFFLINE_CAPE", capePath.UTF8String, 1);
         }
     }
+    NSString *runningPath = [XYCLDocsPath() stringByAppendingPathComponent:@".xy_running"];
+    [@"running\n" writeToFile:runningPath atomically:YES encoding:NSUTF8StringEncoding error:nil];
     int result = [NCLRGameLaunchCoordinator runFromWindow:self.controller.view.window resources:resources
                                                  gameHome:game sessionPath:sessionPath];
+    [[NSFileManager defaultManager] removeItemAtPath:runningPath error:nil];
     if (result != 0) {
         [self alertTitle:@"启动失败" message:@"引擎未接受启动请求，请重新登录或重新启动应用。"];
     }
@@ -877,7 +898,36 @@ static NSString *XYCLSoundURL(NSString *name) {
     });
 }
 
+- (void)pickSkin {
+    dispatch_async(dispatch_get_main_queue(), ^{
+        UIViewController *presenter = [self topPresenter];
+        if (!presenter) {
+            NSString *js = @"window.onSkinPicked && window.onSkinPicked(false, '无法打开系统文件选择器');";
+            [self.controller evalJS:js];
+            return;
+        }
+        self.pendingSkinPick = YES;
+        self.pendingBackgroundKind = nil;
+        UIDocumentPickerViewController *picker = [[UIDocumentPickerViewController alloc] initForOpeningContentTypes:@[UTTypePNG] asCopy:YES];
+        picker.delegate = self;
+        picker.allowsMultipleSelection = NO;
+        [presenter presentViewController:picker animated:YES completion:nil];
+    });
+}
+
 - (void)documentPicker:(UIDocumentPickerViewController *)controller didPickDocumentsAtURLs:(NSArray<NSURL *> *)urls {
+    if (self.pendingSkinPick) {
+        self.pendingSkinPick = NO;
+        NSURL *source = urls.firstObject;
+        NSString *name = nil;
+        NSString *error = nil;
+        BOOL ok = source ? [self copySkinFromPath:source.path fileName:&name error:&error] : NO;
+        if (!source) error = @"找不到这个文件";
+        NSString *value = ok ? (name ?: @"") : (error ?: @"导入失败");
+        NSString *js = [NSString stringWithFormat:@"window.onSkinPicked && window.onSkinPicked(%@, %@);", ok ? @"true" : @"false", XYCLJSArg(value)];
+        dispatch_async(dispatch_get_main_queue(), ^{ [self.controller evalJS:js]; });
+        return;
+    }
     NSURL *source = urls.firstObject;
     if (!source) return;
     NSString *targetDir = [XYCLDocsPath() stringByAppendingPathComponent:@"xyweb"];
@@ -895,6 +945,14 @@ static NSString *XYCLSoundURL(NSString *name) {
     NSString *urlPath = [[NSURL fileURLWithPath:targetPath] absoluteString] ?: @"";
     [self storeBackgroundPath:urlPath kind:kind];
     NSString *js = [NSString stringWithFormat:@"window.onBackgroundPicked && window.onBackgroundPicked(%@, %@);", XYCLJSArg(kind), XYCLJSArg(urlPath)];
+    dispatch_async(dispatch_get_main_queue(), ^{ [self.controller evalJS:js]; });
+}
+
+- (void)documentPickerWasCancelled:(UIDocumentPickerViewController *)controller {
+    self.pendingBackgroundKind = nil;
+    if (!self.pendingSkinPick) return;
+    self.pendingSkinPick = NO;
+    NSString *js = @"window.onSkinPicked && window.onSkinPicked(false, '');";
     dispatch_async(dispatch_get_main_queue(), ^{ [self.controller evalJS:js]; });
 }
 
@@ -931,6 +989,8 @@ static NSString *XYCLSoundURL(NSString *name) {
         return;
     }
     self.rustInstalling = YES;
+    NSString *tracePath = [XYCLDocsPath() stringByAppendingPathComponent:@".xy_exit_trace"];
+    [NSFileManager.defaultManager removeItemAtPath:tracePath error:nil];
     __weak XYCLBridge *weakSelf = self;
     [preparer prepareWithProgress:^(NSString *line) {
         double value = NCLRResourcePreparer.shared.progressValue;
@@ -941,6 +1001,8 @@ static NSString *XYCLSoundURL(NSString *name) {
         if (!strongSelf) return;
         strongSelf.rustInstalling = NO;
         if (error.length) {
+            NSString *trace = [NSString stringWithFormat:@"code=1\nerror=%@\n", error];
+            [trace writeToFile:tracePath atomically:YES encoding:NSUTF8StringEncoding error:nil];
             [strongSelf notifyLoaderInstalled:seq ok:NO message:error];
             return;
         }
@@ -951,6 +1013,7 @@ static NSString *XYCLSoundURL(NSString *name) {
         }
         if (!target) target = [store addVersionNamed:@"Minecraft 26.3" game:@"26.3" loader:@"Rust重写"];
         if (target) [store selectVersion:target];
+        [@"code=0\n" writeToFile:tracePath atomically:YES encoding:NSUTF8StringEncoding error:nil];
         [strongSelf notifyLoaderProgress:seq percent:100 label:@"资源准备完成"];
         [strongSelf notifyLoaderInstalled:seq ok:YES message:@"ok"];
     }];
@@ -1128,7 +1191,10 @@ static NSString *XYCLSoundURL(NSString *name) {
         return nil;
     }
     if ([method isEqualToString:@"setSource"]) {
-        [defaults setObject:XYCLStringArg(arguments, 0) forKey:@"downloadSource"];
+        NSString *source = XYCLStringArg(arguments, 0);
+        if (![source isEqualToString:@"auto"] && ![source isEqualToString:@"bmclapi"] && ![source isEqualToString:@"official"]) source = @"auto";
+        [defaults setObject:source forKey:@"downloadSource"];
+        [defaults setBool:![source isEqualToString:@"official"] forKey:kNCLRResourceMirrorKey];
         return nil;
     }
     if ([method isEqualToString:@"setLang"]) {
@@ -1147,12 +1213,17 @@ static NSString *XYCLSoundURL(NSString *name) {
         [defaults setObject:XYCLStringArg(arguments, 0) forKey:@"xy_game_lang"];
         return nil;
     }
-    if ([method isEqualToString:@"getDownloadThreads"]) return @([defaults integerForKey:@"xy_download_threads"] > 0 ? [defaults integerForKey:@"xy_download_threads"] : 8);
+    if ([method isEqualToString:@"getDownloadThreads"]) {
+        NSInteger value = [defaults integerForKey:@"xy_download_threads"];
+        if (value <= 0) value = [defaults integerForKey:kNCLRResourceConcurrencyKey];
+        return @(value > 0 ? value : 8);
+    }
     if ([method isEqualToString:@"setDownloadThreads"]) {
         NSInteger value = XYCLIntegerArg(arguments, 0);
         if (value < 1) value = 1;
         if (value > 32) value = 32;
         [defaults setInteger:value forKey:@"xy_download_threads"];
+        [defaults setInteger:value forKey:kNCLRResourceConcurrencyKey];
         return @(value);
     }
     if ([method isEqualToString:@"getRenderer"]) return @"horizon";
@@ -1294,6 +1365,10 @@ static NSString *XYCLSoundURL(NSString *name) {
         return nil;
     }
     if ([method isEqualToString:@"openSkinFolder"]) return @NO;
+    if ([method isEqualToString:@"pickSkin"]) {
+        [self pickSkin];
+        return nil;
+    }
     if ([method isEqualToString:@"listSkins"]) return [self listSkinsJSON];
     if ([method isEqualToString:@"importSkinPath"]) return [self importSkinAtPath:XYCLStringArg(arguments, 0)] ?: @"";
     if ([method isEqualToString:@"deleteSkin"]) return [self deleteSkinNamed:XYCLStringArg(arguments, 0)];
@@ -1357,9 +1432,25 @@ static NSString *XYCLSoundURL(NSString *name) {
     }
     if ([method isEqualToString:@"hasAllFiles"]) return @YES;
 
-    if ([method isEqualToString:@"consumeStartupFailure"] || [method isEqualToString:@"consumeAbnormalExit"] ||
-        [method isEqualToString:@"readExitTrace"]) {
-        return @"";
+    if ([method isEqualToString:@"consumeAbnormalExit"]) {
+        NSFileManager *fm = [NSFileManager defaultManager];
+        NSString *running = [XYCLDocsPath() stringByAppendingPathComponent:@".xy_running"];
+        NSString *abnormal = [XYCLDocsPath() stringByAppendingPathComponent:@".xy_abnormal"];
+        BOOL flagged = [fm fileExistsAtPath:running] || [fm fileExistsAtPath:abnormal];
+        [fm removeItemAtPath:running error:nil];
+        [fm removeItemAtPath:abnormal error:nil];
+        return flagged ? @"true" : @"";
+    }
+    if ([method isEqualToString:@"consumeStartupFailure"]) {
+        NSString *path = [XYCLDocsPath() stringByAppendingPathComponent:@".xy_startup_failure"];
+        if (![[NSFileManager defaultManager] fileExistsAtPath:path]) return @"";
+        NSString *text = [NSString stringWithContentsOfFile:path encoding:NSUTF8StringEncoding error:nil] ?: @"";
+        [[NSFileManager defaultManager] removeItemAtPath:path error:nil];
+        return text;
+    }
+    if ([method isEqualToString:@"readExitTrace"]) {
+        NSString *text = [NSString stringWithContentsOfFile:[XYCLDocsPath() stringByAppendingPathComponent:@".xy_exit_trace"] encoding:NSUTF8StringEncoding error:nil];
+        return text ?: @"";
     }
     return nil;
 }
