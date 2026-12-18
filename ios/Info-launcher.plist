@@ -108,7 +108,7 @@
 					<key>UISceneConfigurationName</key>
 					<string>Default Configuration</string>
 					<key>UISceneDelegateClassName</key>
-					<string>NCLRSceneDelegate</string>
+					<string>XYCLSceneDelegate</string>
 				</dict>
 			</array>
 		</dict>
@@ -148,5 +148,4 @@
 	<string>V2.0.2</string>
 </dict>
 </plist>
-
 
