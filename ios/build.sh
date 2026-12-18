@@ -55,6 +55,7 @@ python3 "$ROOT/scripts/wasm-std.py" "$WASM_STD_DIR" ${STD_ARGS[@]+"${STD_ARGS[@]
 source "$ROOT/scripts/ios-swift-support.sh"
 nclr_configure_ios_toolchain
 test -f "$MAIN_SOURCE"
+SOURCE_TEXT="$(nclr_source_scan "$MAIN_SOURCE")"
 if nclr_uses_swift_sidebar "$MAIN_SOURCE"; then
     bash "$ROOT/scripts/check-launcher-source.sh" "$MAIN_SOURCE"
 fi
@@ -107,7 +108,7 @@ if nclr_uses_swift_sidebar "$MAIN_SOURCE"; then
         grep -Fq '_horizon_ios_run' "$OUT/launcher-symbols.txt"
     fi
     grep -Fq 'downloadSourceChanged:' "$OUT/launcher-symbols.txt"
-    if grep -Fq 'horizon_ios_gamepad_state' "$MAIN_SOURCE"; then
+    if grep -Fq 'horizon_ios_gamepad_state' <<<"$SOURCE_TEXT"; then
         grep -Fq '_horizon_ios_gamepad_state' "$OUT/launcher-symbols.txt"
         grep -Fq '_horizon_ios_gamepad_device' "$OUT/launcher-symbols.txt"
         LC_ALL=C strings -a "$APP/$APP_NAME" > "$OUT/controller-assets-strings.txt"
@@ -116,37 +117,37 @@ if nclr_uses_swift_sidebar "$MAIN_SOURCE"; then
         done
     fi
     grep -Fq -- '-[NCLRResourceDownloader fetchResource:' "$OUT/launcher-symbols.txt"
-    if grep -Fq 'consumePhoneMouseTouchEvent:' "$MAIN_SOURCE"; then
+    if grep -Fq 'consumePhoneMouseTouchEvent:' <<<"$SOURCE_TEXT"; then
         grep -Fq -- '-[NCLRHardwareInput consumePhoneMouseTouchEvent:]' "$OUT/launcher-symbols.txt"
         grep -Fq -- '-[NCLRHardwareInput beginPhoneMouseCapture]' "$OUT/launcher-symbols.txt"
         grep -Fq '_horizon_ios_touch' "$OUT/launcher-symbols.txt"
         grep -Fq '_horizon_ios_hardware_mouse_position' "$OUT/launcher-symbols.txt"
     fi
-    if grep -Fq 'rawMouseDiagnostics' "$MAIN_SOURCE"; then
+    if grep -Fq 'rawMouseDiagnostics' <<<"$SOURCE_TEXT"; then
         grep -Fq -- '-[NCLRHardwareInput startMouseObservation]' "$OUT/launcher-symbols.txt"
         grep -Fq -- '-[NCLRHardwareInput mouseDiagnostics]' "$OUT/launcher-symbols.txt"
     fi
-    if grep -Fq '@interface NCLRModernPhoneInputPolicy' "$MAIN_SOURCE"; then
+    if grep -Fq '@interface NCLRModernPhoneInputPolicy' <<<"$SOURCE_TEXT"; then
         grep -Fq -- '-[NCLRModernPhoneInputPolicy updateGameView:overlayView:hidden:]' "$OUT/launcher-symbols.txt"
         grep -Fq -- '-[NCLRModernPhoneInputPolicy pointerInteraction:styleForRegion:]' "$OUT/launcher-symbols.txt"
         strings "$APP/$APP_NAME" > "$OUT/modern-phone-pointer-strings.txt"
         grep -Fxq 'hiddenPointerStyle' "$OUT/modern-phone-pointer-strings.txt"
     fi
-    if grep -Fq 'NCLR_MENU_CURSOR_SIZE_POINTS' "$MAIN_SOURCE"; then
+    if grep -Fq 'NCLR_MENU_CURSOR_SIZE_POINTS' <<<"$SOURCE_TEXT"; then
         strings "$STATIC_LIB" > "$OUT/menu-cursor-engine-strings.txt"
         grep -Fq 'NCLR_MENU_CURSOR_SIZE_POINTS' "$OUT/menu-cursor-engine-strings.txt"
     fi
-    if grep -Eq '^[[:space:]]*#[[:space:]]*import[[:space:]]*[<"]NCLRDownloadCenter[.]h[>"]' "$MAIN_SOURCE"; then
+    if grep -Eq '^[[:space:]]*#[[:space:]]*import[[:space:]]*[<"]NCLRDownloadCenter[.]h[>"]' <<<"$SOURCE_TEXT"; then
         grep -Fq '_OBJC_CLASS_$_NCLRDownloadCenterController' "$OUT/launcher-symbols.txt"
         grep -Fq 'NCLRCommunityValidateResourceArchive' "$OUT/launcher-symbols.txt"
         grep -Fq 'NCLRCommunityInstallStaged' "$OUT/launcher-symbols.txt"
         grep -Fq 'nclr_community_validate_archive' "$OUT/launcher-symbols.txt"
     fi
-    if grep -Fq 'NCLRLocalModInfo(' "$MAIN_SOURCE"; then
+    if grep -Fq 'NCLRLocalModInfo(' <<<"$SOURCE_TEXT"; then
         grep -Fq '_horizon_ios_local_mod_info' "$OUT/launcher-symbols.txt"
         grep -Fq '_horizon_ios_mod_target_versions' "$OUT/launcher-symbols.txt"
     fi
-    if grep -Fq 'NCLRCommunityRequest' "$MAIN_SOURCE"; then
+    if grep -Fq 'NCLRCommunityRequest' <<<"$SOURCE_TEXT"; then
         xcrun nm -m "$OUT/Objects/main.o" > "$OUT/account-symbols.txt"
         grep -Fq -- '-[NCLRAuth refreshAccount:completion:]' "$OUT/account-symbols.txt"
         grep -Fq -- '-[NCLRAuth storeSession:refreshToken:]' "$OUT/account-symbols.txt"
@@ -158,7 +159,7 @@ if nclr_uses_swift_sidebar "$MAIN_SOURCE"; then
         cp "$ROOT/ios/icons/NCLRDefaultSteve.png" "$APP/NCLRDefaultSteve.png"
         grep -Fq -- '-[NCLRAccountController authenticateCommunity:' "$OUT/launcher-symbols.txt"
         LC_ALL=C strings -a "$APP/$APP_NAME" > "$OUT/launcher-strings.txt"
-        if grep -Fq 'nclr_direct_install' "$MAIN_SOURCE"; then
+        if grep -Fq 'nclr_direct_install' <<<"$SOURCE_TEXT"; then
             grep -Fq '_nclr_direct_install' "$OUT/launcher-symbols.txt"
             grep -Fq '_nclr_direct_background' "$OUT/launcher-symbols.txt"
             grep -Fq 'wss://nclauncher.top/direct/v1' "$OUT/launcher-strings.txt"
@@ -171,10 +172,10 @@ fi
 
 cp "$INFO_PLIST" "$APP/Info.plist"
 nclr_stage_touchpad_resources "$MAIN_SOURCE" "$APP"
-if grep -Fq 'horizon_ios_gamepad_state' "$MAIN_SOURCE"; then
+if grep -Fq 'horizon_ios_gamepad_state' <<<"$SOURCE_TEXT"; then
     cp -R "$ROOT/assets/controlify" "$APP/controlify"
 fi
-if grep -q 'NCLRMenuCursor' "$MAIN_SOURCE"; then
+if grep -q 'NCLRMenuCursor' <<<"$SOURCE_TEXT"; then
     cp -X "$ROOT/assets/cursor/arrow.png" "$APP/NCLRMenuCursor.png"
 fi
 /usr/libexec/PlistBuddy -c "Set :CFBundleVersion $BUILD_NUMBER" "$APP/Info.plist"

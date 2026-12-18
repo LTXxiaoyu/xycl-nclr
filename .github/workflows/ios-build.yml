@@ -189,7 +189,7 @@ jobs:
           BUILD_NUMBER="$(TZ=Asia/Shanghai date +%Y%m%d%H%M)" \
           HORIZON_DIR="$HORIZON_DIR" PROFILE=fast \
             APP_NAME=NCLR \
-            MAIN_SOURCE="$PWD/ios/main_l1.m" \
+            MAIN_SOURCE="$PWD/ios/xycl_main.m" \
             INFO_PLIST="$PWD/ios/Info-launcher.plist" \
             BUNDLE_ID=com.meteor8324.mandarin8967 \
             DISPLAY_NAME="XYCL启动器" \

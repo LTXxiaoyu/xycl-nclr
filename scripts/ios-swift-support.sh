@@ -33,17 +33,61 @@ nclr_configure_ios_toolchain() {
     export SDK_NAME ARCH IPHONEOS_DEPLOYMENT_TARGET
 }
 
+# Concatenate the entry source and every locally imported source/header so
+# feature detection sees code that lives in imported translation-unit files.
+nclr_source_scan() {
+    python3 - "$1" <<'PY_SOURCE_SCAN'
+import re
+import sys
+from pathlib import Path
+
+entry = Path(sys.argv[1]).resolve()
+root = entry.parent
+seen = set()
+out = []
+pattern = re.compile(r'^\s*#\s*(?:import|include)\s*"([^"]+)"')
+
+def visit(path):
+    path = path.resolve()
+    if path in seen or not path.is_file():
+        return
+    seen.add(path)
+    for line in path.read_text(encoding='utf-8', errors='replace').splitlines():
+        out.append(line)
+        match = pattern.match(line)
+        if not match:
+            continue
+        name = match.group(1)
+        for base in (path.parent, root):
+            candidate = base / name
+            if candidate.is_file():
+                visit(candidate)
+                break
+
+visit(entry)
+sys.stdout.write('\n'.join(out) + '\n')
+PY_SOURCE_SCAN
+}
+
+nclr_source_has() {
+    local source="$1"
+    shift
+    local text
+    text="$(nclr_source_scan "$source")" || return 2
+    grep "$@" <<<"$text"
+}
+
 nclr_uses_swift_sidebar() {
     [ "$(basename "$1")" = main_l1.m ] ||
-        grep -Eq '^[[:space:]]*#[[:space:]]*import[[:space:]]*[<"]NCLRSidebar[.]h[>"]' "$1"
+        nclr_source_has "$1" -Eq '^[[:space:]]*#[[:space:]]*import[[:space:]]*[<"]NCLRSidebar[.]h[>"]'
 }
 
 nclr_uses_swift_page_content() {
-    grep -Fq '#import "NCLRLauncherPageContent.h"' "$1"
+    nclr_source_has "$1" -Fq '#import "NCLRLauncherPageContent.h"'
 }
 
 nclr_uses_touchpad_layout() {
-    grep -Eq '^[[:space:]]*#[[:space:]]*import[[:space:]]*[<"]NCLRTouchpad[.]h[>"]' "$1"
+    nclr_source_has "$1" -Eq '^[[:space:]]*#[[:space:]]*import[[:space:]]*[<"]NCLRTouchpad[.]h[>"]'
 }
 
 nclr_compile_ios_sources() {
@@ -53,6 +97,8 @@ nclr_compile_ios_sources() {
 
     IOS_OBJECTS=("$objects/main.o")
     IOS_LINKER=(xcrun --sdk "$SDK_NAME" clang -target "$IOS_TARGET" -isysroot "$SDK")
+    local source_text
+    source_text="$(nclr_source_scan "$source")"
 
     if nclr_uses_swift_sidebar "$source"; then
         # Library compilation supplies @objc symbols alongside Objective-C main.
@@ -60,10 +106,10 @@ nclr_compile_ios_sources() {
         if nclr_uses_swift_page_content "$source"; then
             swift_sources+=("$ROOT/ios/NCLRLauncherPageContent.swift")
         fi
-        if grep -Fq '#import "NCLRAccountSheets.h"' "$source"; then
+        if grep -Fq '#import "NCLRAccountSheets.h"' <<<"$source_text"; then
             swift_sources+=("$ROOT/ios/NCLRAccountSheets.swift")
         fi
-        if grep -Fq '#import "NCLRDownloadCenter.h"' "$source"; then
+        if grep -Fq '#import "NCLRDownloadCenter.h"' <<<"$source_text"; then
             swift_sources+=("$ROOT/ios/NCLRDownloadCenter.swift")
         fi
         xcrun --sdk "$SDK_NAME" swiftc \
@@ -77,7 +123,7 @@ nclr_compile_ios_sources() {
         IOS_LINKER=(xcrun --sdk "$SDK_NAME" swiftc -sdk "$SDK" -target "$IOS_TARGET")
     fi
 
-    if grep -Eq '^[[:space:]]*#[[:space:]]*import[[:space:]]+"NCLRResourceDownloader[.]h"' "$source"; then
+    if grep -Eq '^[[:space:]]*#[[:space:]]*import[[:space:]]+"NCLRResourceDownloader[.]h"' <<<"$source_text"; then
         xcrun --sdk "$SDK_NAME" clang \
             -target "$IOS_TARGET" -isysroot "$SDK" \
             -fobjc-arc -O2 -I "$ROOT/ios" \
@@ -85,7 +131,7 @@ nclr_compile_ios_sources() {
         IOS_OBJECTS+=("$objects/NCLRResourceDownloader.o")
     fi
 
-    if grep -Eq '^[[:space:]]*#[[:space:]]*import[[:space:]]*[<"]NCLRModCommunity[.]h[>"]' "$source"; then
+    if grep -Eq '^[[:space:]]*#[[:space:]]*import[[:space:]]*[<"]NCLRModCommunity[.]h[>"]' <<<"$source_text"; then
         xcrun --sdk "$SDK_NAME" clang \
             -target "$IOS_TARGET" -isysroot "$SDK" \
             -fobjc-arc -O2 -I "$ROOT/ios" \
@@ -101,7 +147,7 @@ nclr_compile_ios_sources() {
         IOS_OBJECTS+=("$objects/NCLRTouchpad.o")
     fi
 
-    if grep -Eq '^[[:space:]]*#[[:space:]]*import[[:space:]]*["]NCLRAuthSession[.]h["]' "$source"; then
+    if grep -Eq '^[[:space:]]*#[[:space:]]*import[[:space:]]*["]NCLRAuthSession[.]h["]' <<<"$source_text"; then
         xcrun --sdk "$SDK_NAME" clang \
             -target "$IOS_TARGET" -isysroot "$SDK" \
             -fobjc-arc -O2 -I "$ROOT/ios" \
