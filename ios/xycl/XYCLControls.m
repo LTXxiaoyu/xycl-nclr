@@ -1,5 +1,6 @@
 #import <UIKit/UIKit.h>
 #import "XYCLControls.h"
+#import "NCLRLauncherPageContent.h"
 
 static NSString *XYCLControlsDocuments(void) {
     return NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES).firstObject ?: @"";
@@ -445,3 +446,20 @@ void XYCLControlsPresentEditor(UIViewController *presenter) {
     };
     if (NSThread.isMainThread) show(); else dispatch_async(dispatch_get_main_queue(), show);
 }
+
+// The engine's touchpad editor still references this toolbar class from Swift.
+// The self-built launcher does not present that editor in this phase.
+@implementation NCLRLauncherModalToolbar
+- (instancetype)initWithTitle:(NSString *)title
+                      content:(UIView *)content
+                      palette:(NCLRAccountPalette *)palette
+                  cancelTitle:(NSString *)cancelTitle
+                 confirmTitle:(NSString *)confirmTitle
+            confirmIdentifier:(NSString *)confirmIdentifier
+                       cancel:(dispatch_block_t)cancel
+                      confirm:(dispatch_block_t)confirm {
+    return [super init];
+}
+- (void)attachTo:(UIViewController *)parent {}
+- (void)updateConfirmVisible:(BOOL)visible enabled:(BOOL)enabled {}
+@end
