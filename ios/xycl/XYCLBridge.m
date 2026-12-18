@@ -1041,18 +1041,22 @@ static NSString *XYCLSoundURL(NSString *name) {
         [defaults setInteger:value forKey:@"xy_download_threads"];
         return @(value);
     }
-    if ([method isEqualToString:@"getRenderer"]) return [defaults stringForKey:@"renderer"] ?: @"horizon";
+    if ([method isEqualToString:@"getRenderer"]) return @"horizon";
     if ([method isEqualToString:@"setRenderer"]) {
-        [defaults setObject:XYCLStringArg(arguments, 0) forKey:@"renderer"];
+        NSString *renderer = XYCLStringArg(arguments, 0);
+        if ([renderer isEqualToString:@"horizon"]) [defaults setObject:renderer forKey:@"renderer"];
         return nil;
     }
     if ([method isEqualToString:@"getRendererOptions"]) {
-        return XYCLJSONString(@[@{@"id": @"horizon", @"name": @"Horizon 引擎"}]) ?: @"[]";
+        return XYCLJSONString(@[@{@"id": @"horizon", @"name": @"Horizon 引擎", @"name_en": @"Horizon Engine"}]) ?: @"[]";
     }
-    if ([method isEqualToString:@"getGpuDriver"]) return [defaults stringForKey:@"xy_gpu_driver"] ?: @"auto";
+    if ([method isEqualToString:@"getGpuDriver"]) return @"system";
     if ([method isEqualToString:@"setGpuDriver"]) {
-        [defaults setObject:XYCLStringArg(arguments, 0) forKey:@"xy_gpu_driver"];
+        if ([XYCLStringArg(arguments, 0) isEqualToString:@"system"]) [defaults setObject:@"system" forKey:@"xy_gpu_driver"];
         return nil;
+    }
+    if ([method isEqualToString:@"getGpuDriverOptions"]) {
+        return XYCLJSONString(@[@{@"id": @"system", @"name": @"系统驱动（Metal）", @"name_en": @"System Driver (Metal)"}]) ?: @"[]";
     }
     if ([method isEqualToString:@"getMemoryInfo"]) {
         unsigned long long physical = NSProcessInfo.processInfo.physicalMemory;
@@ -1085,7 +1089,7 @@ static NSString *XYCLSoundURL(NSString *name) {
     }
     if ([method isEqualToString:@"getAppVersion"]) {
         NSString *version = [NSBundle.mainBundle objectForInfoDictionaryKey:@"CFBundleShortVersionString"];
-        return version.length ? version : @"2.0.2";
+        return version.length ? version : @"2.0.3";
     }
     if ([method isEqualToString:@"getSystemLang"]) {
         NSString *language = NSLocale.preferredLanguages.firstObject ?: @"";

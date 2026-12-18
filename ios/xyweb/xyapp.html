@@ -1097,7 +1097,7 @@ body.has-bg.dark-mode .mp-ip{background:rgba(20,20,20,.3);}}
 </div>
 <div class="custom-select-wrapper">
 <div class="custom-select-box" onclick="toggleSettingSelect(event,'rendererSelect')">
-<span id="rendererSelectBoxText" data-zh="自动选择" data-en="Auto">自动选择</span>
+<span id="rendererSelectBoxText" data-zh="Horizon 引擎" data-en="Horizon Engine">Horizon 引擎</span>
 <span class="arrow">▾</span>
 </div>
 <div class="custom-select-list" id="rendererSelectList"></div>
@@ -1107,13 +1107,10 @@ body.has-bg.dark-mode .mp-ip{background:rgba(20,20,20,.3);}}
 <div class="setting-header"><div class="setting-title" data-zh="图形驱动" data-en="Graphics Driver">图形驱动</div></div>
 <div class="custom-select-wrapper">
 <div class="custom-select-box" onclick="toggleSettingSelect(event,'gpuSelect')">
-<span id="gpuSelectText" data-zh="自动" data-en="Auto">自动</span>
+<span id="gpuSelectText" data-zh="系统驱动（Metal）" data-en="System Driver (Metal)">系统驱动（Metal）</span>
 <span class="arrow">▾</span>
 </div>
 <div class="custom-select-list" id="gpuSelectList">
-<div class="custom-select-item" onclick="selectSettingOption('gpu','auto','自动（推荐）','Auto (recommended)')">自动（推荐）</div>
-<div class="custom-select-item" onclick="selectSettingOption('gpu','system','系统驱动','System driver')">系统驱动</div>
-<div class="custom-select-item" onclick="selectSettingOption('gpu','turnip','Turnip（兼容旧机型）','Turnip (legacy)')">Turnip（兼容旧机型）</div>
 </div>
 </div>
 </div>
@@ -1592,12 +1589,12 @@ el.setAttribute('data-zh',zh);el.setAttribute('data-en',en);
 try{Android.setRenderer(value);}catch(e){}
 try{localStorage.setItem('renderer',value);}catch(e){}
 const rb=document.getElementById('rendererSelectBoxText');
-if(rb){rb.textContent=zh;}
+if(rb){rb.textContent=currentLang==='zh'?zh:en;rb.setAttribute('data-zh',zh);rb.setAttribute('data-en',en);}
 showToast(currentLang==='zh'?('渲染器已设为 '+(zh||value)):('Renderer set to '+(en||value)),'complete');
 }else if(type==='gpu'){
 try{Android.setGpuDriver(value);}catch(e){}
 const gb=document.getElementById('gpuSelectText');
-if(gb){gb.textContent=zh;gb.setAttribute('data-zh',zh);gb.setAttribute('data-en',en);}
+if(gb){gb.textContent=currentLang==='zh'?zh:en;gb.setAttribute('data-zh',zh);gb.setAttribute('data-en',en);}
 showToast(currentLang==='zh'?('图形驱动已设置 '+zh):('Driver set to '+en),'complete');
 }else if(type==='lang'){
 try{localStorage.setItem('language',value);}catch(e){}
@@ -3080,13 +3077,30 @@ refreshDevModeUI();
 }
 
 function loadGpuDriver(){
-let v='auto';
-try{v=Android.getGpuDriver();}catch(e){}
+let opts=[];
+try{opts=JSON.parse(Android.getGpuDriverOptions());}catch(e){opts=[];}
+if(!opts||!opts.length)opts=[{id:'system',name:'系统驱动（Metal）',name_en:'System Driver (Metal)'}];
+let cur='system';
+try{cur=Android.getGpuDriver();}catch(e){}
+if(!cur||cur==='auto'||cur==='turnip')cur=opts[0].id;
+const list=document.getElementById('gpuSelectList');
+let curOpt=opts[0];
+if(list){
+list.innerHTML='';
+opts.forEach(function(o){
+const d=document.createElement('div');
+d.className='custom-select-item';
+d.textContent=(currentLang==='en'&&o.name_en)?o.name_en:o.name;
+d.setAttribute('data-id',o.id);
+d.onclick=function(){selectSettingOption('gpu',o.id,o.name,o.name_en||o.name);};
+list.appendChild(d);
+if(o.id===cur)curOpt=o;
+});
+}
 const gb=document.getElementById('gpuSelectText');
 if(gb){
-const zh=(v==='turnip')?'Turnip（兼容旧机型）':(v==='system'?'系统驱动':'自动');
-const en=(v==='turnip')?'Turnip (legacy)':(v==='system'?'System driver':'Auto');
-gb.textContent=zh;gb.setAttribute('data-zh',zh);gb.setAttribute('data-en',en);
+const label=(currentLang==='en'&&curOpt.name_en)?curOpt.name_en:curOpt.name;
+gb.textContent=label;gb.setAttribute('data-zh',curOpt.name);gb.setAttribute('data-en',curOpt.name_en||curOpt.name);
 }
 }
 
@@ -3369,22 +3383,27 @@ const list=document.getElementById('rendererSelectList');
 if(!list)return;
 let opts=[];
 try{opts=JSON.parse(Android.getRendererOptions());}catch(e){opts=[];}
-if(!opts||!opts.length)opts=[{id:'opengles2',name:'GL4ES (OpenGL 2.1)'}];
+if(!opts||!opts.length)opts=[];
 let cur='';
 try{cur=Android.getRenderer();}catch(e){cur='';}
 if(!cur){try{cur=localStorage.getItem('renderer')||'';}catch(e){}}
 list.innerHTML='';
-let curName='';
+let curOpt=opts[0];
 opts.forEach(function(o){
 const d=document.createElement('div');
 d.className='custom-select-item';
-d.textContent=o.name;
-d.onclick=function(){selectSettingOption('renderer',o.id,o.name,o.name);};
+d.textContent=(currentLang==='en'&&o.name_en)?o.name_en:o.name;
+d.onclick=function(){selectSettingOption('renderer',o.id,o.name,o.name_en||o.name);};
 list.appendChild(d);
-if(o.id===cur)curName=o.name;
+if(o.id===cur)curOpt=o;
 });
 const rb=document.getElementById('rendererSelectBoxText');
-if(rb)rb.textContent=curName||cur||'opengles2';
+if(rb){
+if(opts.length){
+const label=(currentLang==='en'&&curOpt.name_en)?curOpt.name_en:curOpt.name;
+rb.textContent=label;rb.setAttribute('data-zh',curOpt.name);rb.setAttribute('data-en',curOpt.name_en||curOpt.name);
+}else{rb.textContent=currentLang==='zh'?'未安装引擎':'No engine';}
+}
 }
 
 function toggleDarkMode(c){
@@ -4492,7 +4511,8 @@ for(let i=0;i<kids.length;i++)kids[i].classList.remove('active');
 function dlGrassIcon(){return '<img class="ld-ic" src="loader_icons/grass.png" alt="">';}
 
 function dlLoaderSvg(id){
-  var map={vanilla:'grass',horizon:'grass',forge:'forge',neoforge:'neoforge',fabric:'fabric'};
+  if(id==='horizon')return '';
+  var map={vanilla:'grass',forge:'forge',neoforge:'neoforge',fabric:'fabric'};
   if(map[id])return '<img class="ld-ic" src="loader_icons/'+map[id]+'.png" alt="">';
   return '<svg class="ld-ic" viewBox="0 0 16 16" width="18" height="18"><rect width="16" height="16" rx="3" fill="#22a06b"/><circle cx="7" cy="7" r="3" stroke="#fff" stroke-width="1.5" fill="none"/><path d="M9.4 9.4 L12 12" stroke="#fff" stroke-width="1.5" stroke-linecap="round"/></svg>';
 }
@@ -4501,7 +4521,7 @@ function renderDlLoaderList(){
   var list=document.getElementById('dlLoaderList');
   if(!list)return;
   var zh=currentLang==='zh';
-  var defs=[['horizon',zh?'Rust重写':'Rust Rewrite','#3b82f6','grass']];
+  var defs=[['horizon',zh?'Rust重写':'Rust Rewrite','#3b82f6']];
   var html='';
   for(var i=0;i<defs.length;i++){
     html+='<div class="dl-item'+(dlLoaderId===defs[i][0]?' active':'')+'" data-id="'+defs[i][0]+'" data-name="'+defs[i][1]+'">'+dlLoaderSvg(defs[i][0])+'<span class="dl-tx">'+defs[i][1]+'</span></div>';
@@ -4645,7 +4665,7 @@ function pickDlVersion(v){
 }
 
 function loaderIconHtml(id){
-  if(id==='horizon')return '<span class="ld-ic-wrap">'+dlLoaderSvg('horizon')+'</span>';
+  if(id==='horizon')return '';
   var defs=mvLoaderDefs();
   for(var i=0;i<defs.length;i++)if(defs[i][0]===id)return '<span class="ld-ic-wrap">'+dlLoaderSvg(defs[i][0])+'</span>';
   return '';
