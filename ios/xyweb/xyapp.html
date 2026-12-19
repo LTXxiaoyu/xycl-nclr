@@ -236,11 +236,7 @@ body.dark-mode .custom-select-list,body.dark-mode .dl-list,body.dark-mode .acc-l
 .xyc-action-row.show{display:flex;}
 .xyc-action-row .xyc-btn{height:34px;padding:0 16px;border-radius:6px;font-size:12px;background:rgba(28,28,28,.92);}
 .xyc-action-row .xyc-btn.danger{background:rgba(110,35,35,.95);border-color:#8a3a3a;color:#ffd7d7;}
-.xyc-side-panel{position:absolute;top:0;bottom:0;width:min(340px,46vw);z-index:15;background:rgba(27,27,27,.97);overflow-y:auto;box-sizing:border-box;padding:66px 16px 20px;transition:transform .2s ease;display:none;}
-.xyc-side-panel.show{display:block;}
-.xyc-side-panel.right{right:0;left:auto;border-left:1px solid #333;transform:translateX(102%);}
-.xyc-side-panel.left{left:0;right:auto;border-right:1px solid #333;transform:translateX(-102%);}
-.xyc-side-panel.show.right,.xyc-side-panel.show.left{transform:translateX(0);}
+.xyc-modal-box.xyc-prop{width:min(460px,92vw);max-height:86vh;}
 .xyc-btn{background:#2a2a2a;color:#e5e5e5;border:1px solid #3a3a3a;border-radius:6px;padding:8px 12px;font-size:13px;cursor:pointer;white-space:nowrap;}
 .xyc-btn.primary{background:var(--primary);color:#0b1620;border-color:var(--primary);font-weight:bold;}
 .xyc-btn.danger{background:#5a2020;border-color:#7a2a2a;color:#ffd7d7;}
@@ -1331,7 +1327,7 @@ body.has-bg.dark-mode .mp-ip{background:rgba(20,20,20,.3);}}
 <div class="settings-card">
 <div class="setting-header">
 <div class="setting-title" data-zh="关于 XYCL启动器" data-en="About XYCL Launcher">关于 XYCL启动器</div>
-<div class="setting-value-group"><span id="aboutVersionText" style="font-size:14px;font-weight:bold;color:var(--primary);">V0.00.4</span></div>
+<div class="setting-value-group"><span id="aboutVersionText" style="font-size:14px;font-weight:bold;color:var(--primary);">V0.00.5</span></div>
 </div>
 <div style="display:flex;gap:10px;margin-top:10px;">
 <button class="check-update-btn" style="flex:1;" onclick="openUpdatePrefs()" data-zh="更新" data-en="Updates">更新</button>
@@ -1421,7 +1417,6 @@ body.has-bg.dark-mode .mp-ip{background:rgba(20,20,20,.3);}}
 <button class="xyc-btn danger" id="xycDelBtn">删除</button>
 <button class="xyc-btn danger" id="xycCloneBtn">复制</button>
 </div>
-<div class="xyc-side-panel" id="xycPanel"></div>
 <div class="xyc-modal" id="xycModal">
 <div class="xyc-modal-box">
 <div class="xyc-modal-title" id="xycModalTitle"></div>
@@ -1694,19 +1689,39 @@ return t;
 }
 
 function xyPrepToast(msg){
+var text=msg||'正在准备游戏资源…';
+var zh=currentLang==='zh';
 var el=document.getElementById('xyPrepToast');
 if(!el){
-el=showToast(msg||'正在准备游戏资源…','downloading',true);
-if(!el)return;
+var c=document.getElementById('toast-container');
+if(!c)return;
+el=document.createElement('div');
 el.id='xyPrepToast';
-return;
+el.className='toast downloading';
+el.style.pointerEvents='auto';
+el.style.cursor='pointer';
+el.onclick=function(e){
+if(e&&e.target&&String(e.target.className).indexOf('toast-close')>=0){if(el.parentNode)el.remove();return;}
+showCopyWindow();
+};
+c.insertBefore(el,c.firstChild);
 }
-var sp=el.querySelector('span');
-if(sp)sp.textContent=msg||'';
+el.innerHTML='<span class="toast-title">'+escAttr(text)+'</span><span class="toast-link">'+(zh?'查看详情 >':'View details >')+'</span>';
+copyInfo.installMode=true;
+copyInfo.liveKind='prepare';
+setTextEl('copyTitle',zh?'正在准备游戏资源':text);
+setTextEl('copyPercent',zh?'准备中':'Preparing');
+setTextEl('copyLineFrom',text);
+setTextEl('copyName',currentVersion||'-');
+setTextEl('copyEta',zh?'请稍候':'Please wait');
+var sp=document.getElementById('copySpeed');
+if(sp){sp.textContent=(zh?'状态: ':'State: ')+text;sp.style.color='#2b7cd3';}
+if(copyInfo.shown)drawCopyGraph();
 }
 function xyPrepToastClose(){
 var el=document.getElementById('xyPrepToast');
 if(el&&el.parentNode)el.remove();
+if(copyInfo.liveKind==='prepare'){copyInfo.installMode=false;copyInfo.liveKind='';if(copyInfo.shown)hideCopyWindow();}
 }
 
 function closeAllSelects(){
@@ -2855,6 +2870,7 @@ row.style.left=(r.l+r.w/2)+'px';row.style.top=Math.max(4,top)+'px';row.classList
 }
 function xycShowModal(title,body,buttons){
 var modal=document.getElementById('xycModal');if(!modal)return;
+var box=modal.querySelector('.xyc-modal-box');if(box)box.className='xyc-modal-box';
 var t=document.getElementById('xycModalTitle'),b=document.getElementById('xycModalBody'),bs=document.getElementById('xycModalBtns');
 if(t)t.textContent=title||'';
 if(b){b.innerHTML='';if(typeof body==='string')b.innerHTML=body;else if(body)b.appendChild(body);}
@@ -2867,15 +2883,13 @@ var body=document.createElement('div');body.textContent=msg||'';
 xycShowModal(title,body,[{label:cancelLabel||xycT('取消','Cancel'),onClick:xycModalClose},{label:okLabel||xycT('确定','OK'),primary:true,onClick:onOk}]);
 }
 function xycClosePanel(){
-var p=document.getElementById('xycPanel');if(!p)return;xyc.panel=null;p.classList.remove('show');
-setTimeout(function(){if(!xyc.panel)p.innerHTML='';},220);
+if(xyc.panel==null)return;xyc.panel=null;xycModalClose();
 }
 function xycOpenPanel(uid){
 var info=xycFindByUid(uid);if(!info)return;
 var it=info.it,isJ=info.type==='j';xyc.sel=uid;xyc.panel=uid;
-var panel=document.getElementById('xycPanel'),canvas=document.getElementById('xycCanvas');if(!panel||!canvas||!xyc.screen)return;
+var canvas=document.getElementById('xycCanvas');if(!canvas||!xyc.screen)return;
 var cw=canvas.clientWidth,ch=canvas.clientHeight,shorter=Math.min(xyc.screen.w,xyc.screen.h);
-var rect=xycItemRect(it,cw,ch),right=(rect.l+rect.w/2)<cw/2;
 var wDp=Math.max(12,Math.min(300,Math.round(it.w*shorter))),hDp=Math.max(12,Math.min(300,Math.round(it.h*shorter)));
 var h='';
 if(!isJ)h+='<div class="xyc-field"><div class="xyc-field-label">'+xycT('名称','Name')+'</div><input id="xycPName" class="xyc-inp" value="'+escAttr(it.name)+'" placeholder="'+xycT('按钮名称','Button name')+'"></div>';
@@ -2888,8 +2902,9 @@ h+='</div></div>';
 h+='<label class="xyc-check"><input type="checkbox" id="xycPToggle"'+(it.toggle?' checked':'')+'> '+xycT('切换触发','Toggleable')+'</label>';
 h+='<div class="xyc-field"><div class="xyc-subrow"><span>'+xycT('不透明度','Button Opacity')+'</span><span id="xycPOpVal">'+Math.round(it.opacity*100)+'%</span></div><input id="xycPOpacity" class="xyc-range" type="range" min="15" max="100" step="1" value="'+Math.round(it.opacity*100)+'"></div>';
 }
-panel.className='xyc-side-panel '+(right?'right':'left');panel.innerHTML=h;
-void panel.offsetWidth;panel.classList.add('show');
+var body=document.createElement('div');body.innerHTML=h;
+xycShowModal('',body,[{label:xycT('删除','Delete'),onClick:xycDeleteSelected},{label:xycT('复制','Clone'),onClick:xycCloneSelected},{label:xycT('完成','Done'),primary:true,onClick:xycClosePanel}]);
+var box=document.querySelector('#xycModal .xyc-modal-box');if(box)box.classList.add('xyc-prop');
 function setDims(wdp,hdp){
 wdp=Math.max(12,Math.min(300,Math.round(wdp)));hdp=Math.max(12,Math.min(300,Math.round(hdp)));
 it.w=wdp/shorter;it.h=hdp/shorter;xycClamp(it,cw,ch);
@@ -2898,7 +2913,6 @@ var wv=document.getElementById('xycPWidthVal');if(wv)wv.textContent=wdp+'dp';
 var hv=document.getElementById('xycPHeightVal');if(hv)hv.textContent=hdp+'dp';
 xycRenderCanvas();xycUpdateActionRow();xycDirty();
 }
-function syncSize(v){var s=document.getElementById('xycPSize');if(s)s.value=String(v);var w=document.getElementById('xycPWidth');if(w)w.value=String(v);var hh=document.getElementById('xycPHeight');if(hh)hh.value=String(v);}
 if(!isJ){
 var nm=document.getElementById('xycPName');
 if(nm)nm.addEventListener('input',function(){it.name=this.value;xycDirty();xycUpdateLabel(it);});
@@ -2911,6 +2925,7 @@ var pw=document.getElementById('xycPWidth');if(pw)pw.addEventListener('input',fu
 var ph=document.getElementById('xycPHeight');if(ph)ph.addEventListener('input',function(){var d=parseFloat(this.value)||12;setDims(isJ?d:it.w*shorter,d);if(isJ){var ww=document.getElementById('xycPWidth');if(ww)ww.value=String(d);}});
 xycUpdateActionRow();
 }
+
 function xycOpenKeyPicker(slot){
 var info=xycFindByUid(xyc.sel);if(!info||info.type!=='c')return;var it=info.it;
 var list=document.createElement('div');list.className='xyc-pick-list';
@@ -4157,7 +4172,7 @@ var XY_UPDATE_URL = XY_UPDATE_URLS[0];
 var xyLatestVersion = '';
 var xyLatestRaw = '';   /* 原始 github 直链，交给 Java 端拼镜像 */
 var xyLatestSize = 0;   /* Release 资产字节数，用于校验是否下全 */
-var XY_APP_VERSION = '0.00.4';
+var XY_APP_VERSION = '0.00.5';
 var XY_UPDATE_MODE_KEY = 'xyUpdateMode';
 var XY_UPDATE_LAST_KEY = 'xyUpdateLastCheck';
 
@@ -5009,7 +5024,7 @@ const fabBtn=document.getElementById('fabBtn');
 const fabMenu=document.getElementById('fabMenu');
 if(fabMenu) fabMenu.classList.remove('show');
 if(viewId==='view-loader-versions'){
-if(fabBtn) fabBtn.style.display='flex';
+if(fabBtn) fabBtn.style.display=currentLoader==='horizon'?'none':'flex';
 }else{
 if(fabBtn) fabBtn.style.display='none';
 }
@@ -5795,7 +5810,7 @@ function installStepText(label){
   if(lb==='error')return zh?'安装出错':'Installer error';
   if(lb==='stalled')return zh?'安装已卡住':'Installer stalled';
   if(lb==='jvm')return zh?'正在启动安装器':'Starting installer';
-  return zh?'准备中':'Preparing';
+  return lb || (zh?'准备中':'Preparing');
 }
 
 function installUiText(step,pct){
@@ -5808,6 +5823,7 @@ function installUiText(step,pct){
   setTextEl('copyEta',zh?'请稍候':'Please wait');
   var sp=document.getElementById('copySpeed');
   if(sp){sp.textContent=(zh?'状态: ':'State: ')+step;sp.style.color='#2b7cd3';}
+  if(copyInfo.shown)drawCopyGraph();
   return step;
 }
 
@@ -5926,8 +5942,9 @@ window.onLoaderProgress=function(seq,pct,label){
   if(tst){
     tst.classList.remove('slide-out-up');
     tst.className='toast downloading';
-    tst.innerHTML='<span class="toast-title">'+(zh?'正在安装加载器 ':'Installing loader ')+pct+'%'+(step?(' · '+step):'')+'</span>';
+    tst.innerHTML='<span class="toast-title">'+(zh?'正在安装加载器 ':'Installing loader ')+pct+'%'+(step?(' · '+step):'')+'</span><span class="toast-link">'+(zh?'查看详情 >':'View details >')+'</span>';
   }
+  copyInfo.liveKind='install';
   installUiText(step,pct);
 };
 
@@ -5947,7 +5964,7 @@ window.onLoaderInstalled=function(seq,ok,msg){
     if(tst){
       tst.classList.remove('slide-out-up');
       tst.className='toast downloading';
-      tst.innerHTML='<span class="toast-title">'+(zh?'正在安装 ':'Installing ')+name+'</span>';
+      tst.innerHTML='<span class="toast-title">'+(zh?'正在安装 ':'Installing ')+name+'</span><span class="toast-link">'+(zh?'查看详情 >':'View details >')+'</span>';
     }
     return;
   }
@@ -6090,13 +6107,13 @@ function showCopyWindow(){
 copyInfo.shown=true;
 const w=document.getElementById('copyWindow');
 if(w)w.classList.add('show');
+if(copyInfo.installMode){stopCopyTimer();drawCopyGraph();return;}
 startCopyTimer();
 drawCopyGraph();
 }
 
 function hideCopyWindow(){
 copyInfo.shown=false;
-copyInfo.installMode=false;
 stopCopyTimer();
 const w=document.getElementById('copyWindow');
 if(w)w.classList.remove('show');

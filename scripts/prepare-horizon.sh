@@ -244,6 +244,8 @@ touch_patches=(
     # Review follow-ups: change note ids, texture hash, base64 strictness, partial clamp.
     api-hardening
     desktop-check-stub
+    # The launcher's layout uses Android's flat text buttons and round joystick.
+    ios-android-touch-style
 )
 removed_touch_patches=()
 restore_touch_overlay() {

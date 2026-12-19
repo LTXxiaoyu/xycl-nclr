@@ -13,6 +13,7 @@
 #import <SceneKit/SceneKit.h>
 #import <objc/runtime.h>
 #import <Security/Security.h>
+#import <CoreFoundation/CoreFoundation.h>
 #import <CommonCrypto/CommonDigest.h>
 #import <AuthenticationServices/AuthenticationServices.h>
 #import <SafariServices/SafariServices.h>
@@ -285,7 +286,7 @@ static BOOL NCLRPageTransitionBlurEnabled(void) {
 
 static NSInteger NCLRResourceDownloadConcurrency(void) {
     NSInteger value = [[NSUserDefaults standardUserDefaults] integerForKey:kNCLRResourceConcurrencyKey];
-    return (value >= 1 && value <= 64) ? value : 64;
+    return (value >= 1 && value <= 64) ? value : 8;
 }
 
 static void NCLRThemeResolveFromTraitCollection(UITraitCollection *traitCollection) {
@@ -4577,7 +4578,8 @@ static NSString *NCLRResourceObjectPath(NSString *objects, NSString *hash) {
     UIApplication.sharedApplication.idleTimerDisabled = YES;
     self.cancellable = YES;
     self.cancelRequested = NO;
-    BOOL preferMirror = [NSUserDefaults.standardUserDefaults boolForKey:kNCLRResourceMirrorKey];
+    id mirrorValue = [NSUserDefaults.standardUserDefaults objectForKey:kNCLRResourceMirrorKey];
+    BOOL preferMirror = mirrorValue == nil ? YES : [NSUserDefaults.standardUserDefaults boolForKey:kNCLRResourceMirrorKey];
     NSInteger concurrency = NCLRResourceDownloadConcurrency();
     self.progressValue = 0;
     self.lastLine = @"准备游戏资源";
@@ -5027,7 +5029,7 @@ static UIWindow *NCLRIMEKeyWindow(void) {
 @end
 
 static void NCLRTextInputBeginHook(void) {
-    dispatch_async(dispatch_get_main_queue(), ^{
+    CFRunLoopPerformBlock(CFRunLoopGetMain(), kCFRunLoopDefaultMode, ^{
         NCLRHardwareInput.shared.imeActive = YES;
         [NCLRHardwareInput.shared refreshPointerLock];
         [[NCLRTextInput shared] begin];
@@ -5035,15 +5037,17 @@ static void NCLRTextInputBeginHook(void) {
         // overlay while the IME is up, restore it when the IME closes.
         [NCLRHardwareInput.shared setTouchOverlayEnabled:NO];
     });
+    CFRunLoopWakeUp(CFRunLoopGetMain());
 }
 
 static void NCLRTextInputEndHook(void) {
-    dispatch_async(dispatch_get_main_queue(), ^{
+    CFRunLoopPerformBlock(CFRunLoopGetMain(), kCFRunLoopDefaultMode, ^{
         [[NCLRTextInput shared] end];
         [NCLRHardwareInput.shared setTouchOverlayEnabled:YES];
         NCLRHardwareInput.shared.imeActive = NO;
         [NCLRHardwareInput.shared refreshPointerLock];
     });
+    CFRunLoopWakeUp(CFRunLoopGetMain());
 }
 
 

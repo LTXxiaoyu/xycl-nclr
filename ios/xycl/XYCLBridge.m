@@ -1586,7 +1586,7 @@ static BOOL XYCLWriteShaderPackSelection(NSString *value) {
     }
     if ([method isEqualToString:@"getAppVersion"]) {
         NSString *version = [NSBundle.mainBundle objectForInfoDictionaryKey:@"CFBundleShortVersionString"];
-        return version.length ? version : @"0.00.4";
+        return version.length ? version : @"0.00.5";
     }
     if ([method isEqualToString:@"getSystemLang"]) {
         NSString *language = NSLocale.preferredLanguages.firstObject ?: @"";
