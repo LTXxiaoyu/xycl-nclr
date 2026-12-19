@@ -1,8 +1,7 @@
 diff --git a/crates/horizon-client-render/src/touch/draw.rs b/crates/horizon-client-render/src/touch/draw.rs
-index 9152f1f..9cf1491 100644
 --- a/crates/horizon-client-render/src/touch/draw.rs
 +++ b/crates/horizon-client-render/src/touch/draw.rs
-@@ -40,6 +40,7 @@ impl TouchControls {
+@@ -40,6 +40,7 @@
      /// Draws every visible control, then the tap marker in the tap schemes.
      pub fn draw(&self, b: &mut HudBatch, a: &HudAtlas) {
          let state = self.state();
@@ -10,7 +9,7 @@ index 9152f1f..9cf1491 100644
          for control in Control::ALL {
              // Drawn once by the shell as a persistent overlay on every screen.
              if control == Control::Keyboard {
-@@ -51,7 +52,7 @@ impl TouchControls {
+@@ -51,7 +52,7 @@
              let p = self.placement(control);
              let color = rgba(255, 255, 255, alpha(p.opacity));
              if control == Control::Move {
@@ -19,7 +18,7 @@ index 9152f1f..9cf1491 100644
                      self.draw_pixel_move(b, a, &state);
                      continue;
                  }
-@@ -70,6 +71,13 @@ impl TouchControls {
+@@ -70,6 +71,13 @@
              let double_tap = self.double_tap_sneak(control);
              let pressed = (self.held(control, &state) || touched || self.touchpad_builtin_pressed(control))
                  && !double_tap;
@@ -33,7 +32,7 @@ index 9152f1f..9cf1491 100644
              if self.settings.experimental_pixel_touch
                  && self.draw_pixel_button(b, a, control, bounds, pressed)
              {
-@@ -77,7 +85,7 @@ impl TouchControls {
+@@ -77,7 +85,7 @@
              }
              button(b, a, bounds, &self.label(control), pressed, color, self.settings.button_style);
          }
@@ -42,7 +41,7 @@ index 9152f1f..9cf1491 100644
              for (index, extra) in self.settings.extra_buttons.iter().enumerate() {
                  let p = self.extra_placement(index);
                  // Inventory and Swap hands sometimes arrive as extra bindings.
-@@ -110,6 +118,21 @@ impl TouchControls {
+@@ -110,6 +118,21 @@
      /// The persistent keyboard button, using the same atlas, shape, opacity
      /// and label treatment as every other touch control.
      pub fn draw_keyboard_overlay(&self, b: &mut HudBatch, a: &HudAtlas, bounds: [f32; 4]) {
@@ -64,7 +63,7 @@ index 9152f1f..9cf1491 100644
          if self.settings.experimental_pixel_touch {
              let pressed = self.touchpad_builtin_pressed(Control::Keyboard);
              self.draw_pixel_button(b, a, Control::Keyboard, bounds, pressed);
-@@ -132,6 +155,10 @@ impl TouchControls {
+@@ -132,6 +155,10 @@
      pub fn draw_menu_escape(&self, b: &mut HudBatch, a: &HudAtlas, inventory: bool) {
          let [x, y, w, h] = self.settings.menu_escape_rect(inventory, b.width, b.height);
          let opacity = self.settings.menu_escape[if inventory { 0 } else { 1 }].opacity;
@@ -75,10 +74,10 @@ index 9152f1f..9cf1491 100644
          button(
              b,
              a,
-@@ -292,6 +319,60 @@ fn alpha(opacity: f32) -> u8 {
+@@ -290,6 +317,60 @@
+     (opacity.clamp(0.0, 1.0) * 255.0).round() as u8
+ }
  
- /// A labelled button: the pack's button sprite, or a plain frame when the
- /// pack has none. A held button darkens and its label drops a pixel.
 +fn android_label(control: Control) -> &'static str {
 +    match control {
 +        Control::Move => "",
@@ -133,14 +132,13 @@ index 9152f1f..9cf1491 100644
 +    b.scale_since(start, x + w / 2.0, y + h / 2.0, scale, scale);
 +}
 +
+ /// A labelled button: the pack's button sprite, or a plain frame when the
+ /// pack has none. A held button darkens and its label drops a pixel.
  fn button(
-     b: &mut HudBatch,
-     a: &HudAtlas,
 diff --git a/crates/horizon-client-render/src/touch/touchpad.rs b/crates/horizon-client-render/src/touch/touchpad.rs
-index 0529a47..6f9f809 100644
 --- a/crates/horizon-client-render/src/touch/touchpad.rs
 +++ b/crates/horizon-client-render/src/touch/touchpad.rs
-@@ -243,6 +243,7 @@ impl ButtonOptions {
+@@ -243,6 +243,7 @@
  
  struct Builtin {
      geometry: Geometry,
@@ -148,7 +146,7 @@ index 0529a47..6f9f809 100644
      options: ButtonOptions,
      explicit_trigger: bool,
      show_in_keyboard_mouse_mode: bool,
-@@ -290,6 +291,7 @@ impl Layout {
+@@ -290,6 +291,7 @@
                      builtin as usize,
                      Builtin {
                          geometry: record.geometry,
@@ -156,20 +154,20 @@ index 0529a47..6f9f809 100644
                          options,
                          explicit_trigger: record.trigger.is_some(),
                          show_in_keyboard_mouse_mode: record.show_in_keyboard_mouse_mode,
-@@ -1122,6 +1124,12 @@ impl TouchControls {
-         self.touchpad.is_some()
-     }
+@@ -1120,6 +1122,12 @@
  
+     pub fn has_touchpad(&self) -> bool {
+         self.touchpad.is_some()
++    }
++
 +    pub(super) fn touchpad_builtin_label(&self, control: Control) -> Option<&str> {
 +        let profile = self.touchpad.as_ref()?;
 +        let builtin = profile.layout(Context::World).builtins.get(&(control as usize))?;
 +        Some(builtin.label.as_str()).filter(|label| !label.is_empty())
-+    }
-+
+     }
+ 
      /// The built-in control of `context` under `point`, if any.
-     fn builtin_at(&self, context: Context, point: [f32; 2], aspect: f32) -> Option<usize> {
-         let profile = self.touchpad.as_ref()?;
-@@ -1716,47 +1724,15 @@ impl TouchControls {
+@@ -1716,47 +1724,15 @@
              let placement = button.geometry.placement(aspect, false);
              let opacity = combined_opacity(profile.opacity(context), placement.opacity);
              let bounds = bounds(placement.rect(aspect));
@@ -212,6 +210,8 @@ index 0529a47..6f9f809 100644
 -                nine_slice(batch, sprite, bounds, color);
 -            } else {
 -                super::bedrock::panel(batch, atlas, bounds, pressed(index), opacity);
+-            }
+-            button_label(batch, atlas, bounds, &button.label, opacity);
 +            let mut label = button.label.clone();
 +            if label.is_empty() {
 +                label = match button.binding.inputs().first() {
@@ -219,8 +219,7 @@ index 0529a47..6f9f809 100644
 +                    Some(Input::Key(KeyCode::Escape)) => "ESC".to_owned(),
 +                    _ => String::new(),
 +                };
-             }
--            button_label(batch, atlas, bounds, &button.label, opacity);
++            }
 +            super::draw::android_button(batch, atlas, bounds, &label, pressed(index), opacity);
          }
      }
