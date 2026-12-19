@@ -186,7 +186,7 @@ jobs:
           NCLR_USE_PREBUILT_WASM_VERIFIER: ${{ steps.wasmverifier.outputs.cache-hit == 'true' && '1' || '0' }}
         run: |
           set -euxo pipefail
-          BUILD_NUMBER=200001009 \
+          BUILD_NUMBER=200001010 \
           HORIZON_DIR="$HORIZON_DIR" PROFILE=fast \
             APP_NAME=NCLR \
             MAIN_SOURCE="$PWD/ios/xycl_main.m" \

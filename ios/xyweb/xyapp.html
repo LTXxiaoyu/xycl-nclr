@@ -218,57 +218,68 @@ body.dark-mode .custom-select-list,body.dark-mode .dl-list,body.dark-mode .acc-l
 .sidebar-icon{width:28px;height:28px;margin-bottom:8px;}
 .sidebar-text{font-size:12px;line-height:1.2;}
 }
-#xyCtrlEditor{position:fixed;inset:0;z-index:10000;background:#151515;display:none;overflow:hidden;color:var(--text);}
+#xyCtrlEditor{position:fixed;inset:0;z-index:10000;background:#303030;display:none;overflow:hidden;color:#fff;}
 #xyCtrlEditor.show{display:block;}
-#xycBg{position:absolute;inset:0;overflow:hidden;background:#1d1f22;}
+#xycBg{position:absolute;inset:0;overflow:hidden;background:#303030;}
 #xycBg img,#xycBg video{width:100%;height:100%;object-fit:cover;display:block;}
 #xycCanvas{position:absolute;inset:0;touch-action:none;user-select:none;-webkit-user-select:none;overflow:hidden;}
-.xyc-topbar{position:absolute;top:14px;left:0;right:0;z-index:20;display:flex;justify-content:center;align-items:center;gap:12px;pointer-events:none;}
-.xyc-topbar .xyc-btn{pointer-events:auto;min-width:112px;height:40px;padding:0 18px;font-size:13px;border-radius:6px;background:rgba(31,31,31,.9);border:1px solid #4a4a4a;color:#f0f0f0;}
-.xyc-topbar .xyc-btn.done{background:var(--primary);border-color:var(--primary);color:#0b1620;font-weight:bold;}
-.xyc-topbar .xyc-menu-btn{position:absolute;right:14px;top:0;min-width:40px;width:40px;padding:0;font-size:20px;line-height:1;}
-.xyc-item{position:absolute;box-sizing:border-box;border:2px solid rgba(255,255,255,.55);background:rgba(30,30,30,.35);border-radius:6px;cursor:move;touch-action:none;display:flex;align-items:center;justify-content:center;overflow:hidden;}
-.xyc-item.joystick{border-radius:50%;border:2px solid rgba(255,255,255,.65);background:rgba(255,255,255,.08);}
-.xyc-item.sel{border-color:#63b3ed;box-shadow:0 0 0 2px rgba(99,179,237,.45);}
-.xyc-label{font-size:12px;color:#f0f0f0;pointer-events:none;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:90%;text-shadow:0 1px 2px #000;}
-.xyc-handle{position:absolute;right:0;bottom:0;width:22px;height:22px;display:flex;align-items:flex-end;justify-content:flex-end;padding:0 3px 2px 0;font-size:11px;color:#e2e8f0;background:linear-gradient(135deg,transparent 48%,rgba(0,0,0,.45) 49%);cursor:nwse-resize;touch-action:none;}
-.xyc-action-row{position:fixed;z-index:30;display:none;gap:8px;transform:translateX(-50%);}
+.xyc-topbar{position:absolute;top:22px;left:0;right:0;z-index:20;display:flex;justify-content:center;align-items:center;gap:12px;pointer-events:none;}
+.xyc-topbar .xyc-btn{pointer-events:auto;min-width:0;height:40px;padding:0 18px;font-size:13px;font-weight:normal;border-radius:4px;background:#5b5b5b;border:none;color:#fff;}
+.xyc-topbar .xyc-btn.done{padding:0 28px;background:#5b5b5b;color:#fff;font-weight:normal;}
+.xyc-topbar .xyc-btn:active{background:#4d4d4d;}
+.xyc-item{position:absolute;box-sizing:border-box;border:0;background:rgba(0,0,0,.30);border-radius:4px;cursor:move;touch-action:none;display:flex;align-items:center;justify-content:center;}
+.xyc-item.joystick{border-radius:50%;border:1px solid rgba(255,255,255,.9);background:rgba(0,0,0,.10);}
+.xyc-knob{position:absolute;left:50%;top:50%;width:40%;height:40%;transform:translate(-50%,-50%);border-radius:50%;background:#000;pointer-events:none;}
+.xyc-label{font-size:13px;line-height:1;color:#fff;pointer-events:none;white-space:nowrap;overflow:hidden;text-overflow:clip;max-width:100%;padding:0 2px;box-sizing:border-box;}
+.xyc-handle{position:absolute;right:-11px;bottom:-11px;width:22px;height:22px;border-radius:50%;background:#91cac4;cursor:nwse-resize;touch-action:none;}
+.xyc-action-row{position:fixed;z-index:30;display:none;gap:12px;transform:translateX(-50%);}
 .xyc-action-row.show{display:flex;}
-.xyc-action-row .xyc-btn{height:34px;padding:0 16px;border-radius:6px;font-size:12px;background:rgba(28,28,28,.92);}
-.xyc-action-row .xyc-btn.danger{background:rgba(110,35,35,.95);border-color:#8a3a3a;color:#ffd7d7;}
-.xyc-modal-box.xyc-prop{width:min(460px,92vw);max-height:86vh;}
-.xyc-btn{background:#2a2a2a;color:#e5e5e5;border:1px solid #3a3a3a;border-radius:6px;padding:8px 12px;font-size:13px;cursor:pointer;white-space:nowrap;}
-.xyc-btn.primary{background:var(--primary);color:#0b1620;border-color:var(--primary);font-weight:bold;}
-.xyc-btn.danger{background:#5a2020;border-color:#7a2a2a;color:#ffd7d7;}
+.xyc-action-row .xyc-btn{height:38px;padding:0 20px;border-radius:4px;font-size:14px;font-weight:normal;background:#5b5b5b;border:none;color:#fff;}
+.xyc-action-row .xyc-btn:active{background:#4d4d4d;}
+.xyc-btn{background:#5b5b5b;color:#fff;border:0;border-radius:4px;padding:8px 12px;font-size:13px;cursor:pointer;white-space:nowrap;}
+.xyc-btn.primary{background:transparent;color:#91cac4;font-weight:normal;}
+.xyc-btn.danger{background:#5b5b5b;color:#fff;}
 .xyc-btn.wide{width:100%;margin-top:8px;}
-.xyc-field{margin-bottom:12px;}
-.xyc-field-label{font-size:12px;color:#a0aec0;margin-bottom:6px;}
-.xyc-subrow{display:flex;justify-content:space-between;align-items:center;font-size:12px;color:#d0d0d0;margin:8px 0 4px;}
-.xyc-inp{width:100%;box-sizing:border-box;background:#121212;color:#e5e5e5;border:1px solid #3a3a3a;border-radius:5px;padding:8px 9px;font-size:13px;outline:none;}
-.xyc-range{width:100%;margin:0;accent-color:#63b3ed;}
-.xyc-map-grid{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-bottom:8px;}
-.xyc-map-btn{min-height:42px;background:#222;color:#e0e0e0;border:1px solid #3c3c3c;border-radius:5px;font-size:12px;padding:6px 4px;cursor:pointer;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}
-.xyc-check{display:flex;align-items:center;gap:8px;font-size:13px;color:#e0e0e0;margin:10px 0;cursor:pointer;}
-.xyc-check input{accent-color:#63b3ed;width:16px;height:16px;}
-.xyc-sep{height:1px;background:#333;margin:12px 0;}
-.xyc-empty{font-size:12px;color:#8a97a8;padding:16px 4px;text-align:center;}
-.xyc-modal{position:fixed;inset:0;z-index:10010;display:none;align-items:center;justify-content:center;background:rgba(0,0,0,.55);}
+.xyc-field{margin-bottom:16px;}
+.xyc-field-label{font-size:14px;color:#cfcfcf;margin-bottom:10px;}
+.xyc-subrow{display:flex;justify-content:space-between;align-items:center;font-size:14px;color:#cfcfcf;margin:12px 0 10px;}
+.xyc-inp{width:100%;box-sizing:border-box;background:transparent;color:#fff;border:0;border-bottom:1px solid #91cac4;border-radius:0;padding:8px 0;font-size:17px;outline:none;text-align:center;}
+.xyc-range{width:100%;margin:0;height:2px;background:#858585;border-radius:1px;accent-color:#91cac4;-webkit-appearance:none;appearance:none;}
+.xyc-range::-webkit-slider-thumb{-webkit-appearance:none;appearance:none;width:16px;height:16px;border-radius:50%;background:#91cac4;border:0;}
+.xyc-range::-moz-range-thumb{width:16px;height:16px;border-radius:50%;background:#91cac4;border:0;}
+.xyc-map-grid{display:grid;grid-template-columns:1fr 1fr;gap:4px 8px;margin-bottom:8px;}
+.xyc-map-btn{min-height:48px;background:transparent;color:#fff;border:0;border-radius:0;font-size:16px;padding:6px 4px;cursor:pointer;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}
+.xyc-map-btn:active{background:rgba(255,255,255,.08);}
+.xyc-switch-row{display:flex;justify-content:space-between;align-items:center;font-size:14px;color:#cfcfcf;margin:14px 0;}
+.xyc-switch{position:relative;display:inline-block;width:50px;height:28px;flex:0 0 auto;}
+.xyc-switch input{position:absolute;opacity:0;width:0;height:0;}
+.xyc-switch-track{position:absolute;inset:0;border-radius:14px;background:#6b6b6b;transition:background .15s;}
+.xyc-switch-track:after{content:'';position:absolute;left:3px;top:3px;width:22px;height:22px;border-radius:50%;background:#c7c7c7;transition:transform .15s,background .15s;}
+.xyc-switch input:checked + .xyc-switch-track{background:rgba(145,202,196,.45);}
+.xyc-switch input:checked + .xyc-switch-track:after{transform:translateX(22px);background:#91cac4;}
+.xyc-empty{font-size:12px;color:#cfcfcf;padding:16px 4px;text-align:center;}
+.xyc-modal{position:fixed;inset:0;z-index:10010;display:none;align-items:center;justify-content:center;background:rgba(0,0,0,.45);}
 .xyc-modal.show{display:flex;}
-.xyc-modal-box{width:min(420px,86vw);max-height:72vh;background:#1f1f1f;border:1px solid #3c3c3c;border-radius:10px;display:flex;flex-direction:column;overflow:hidden;box-shadow:0 12px 40px rgba(0,0,0,.5);}
-.xyc-modal-title{padding:14px 16px;font-size:15px;font-weight:bold;border-bottom:1px solid #333;color:#f0f0f0;}
+.xyc-modal-box{position:relative;width:min(480px,86vw);max-height:75vh;background:rgba(96,96,96,.92);border:0;border-radius:16px;display:flex;flex-direction:column;overflow:hidden;box-shadow:0 10px 36px rgba(0,0,0,.38);}
+.xyc-modal-box.xyc-prop{width:min(620px,88vw);max-height:86vh;padding-bottom:6px;}
+.xyc-modal-title{padding:18px 22px 8px;font-size:18px;font-weight:normal;border-bottom:0;color:#fff;}
 .xyc-modal-title:empty{display:none;}
-.xyc-modal-body{padding:14px 16px;overflow-y:auto;color:#d6d6d6;font-size:13px;line-height:1.6;}
+.xyc-modal-body{flex:1 1 auto;min-height:0;padding:8px 22px 12px;overflow-y:auto;color:#cfcfcf;font-size:14px;line-height:1.6;}
+.xyc-modal-box.xyc-prop .xyc-modal-body{padding:20px 26px 14px 26px;}
 .xyc-modal-body:empty{display:none;}
-.xyc-modal-input{width:100%;box-sizing:border-box;background:#121212;color:#e5e5e5;border:1px solid #3a3a3a;border-radius:5px;padding:9px 10px;font-size:13px;outline:none;}
-.xyc-modal-btns{display:flex;justify-content:flex-end;gap:8px;padding:10px 16px 14px;flex-wrap:wrap;}
-.xyc-modal-btns .xyc-btn{min-width:72px;}
+.xyc-modal-input{width:100%;box-sizing:border-box;background:transparent;color:#fff;border:0;border-bottom:1px solid #91cac4;border-radius:0;padding:8px 0;font-size:16px;outline:none;}
+.xyc-modal-btns{display:flex;justify-content:flex-end;gap:8px;padding:6px 14px 12px;flex-wrap:wrap;}
+.xyc-modal-btns:empty{display:none;}
+.xyc-modal-btns .xyc-btn{min-width:64px;background:transparent;color:#91cac4;border:0;font-size:14px;padding:8px 12px;}
+.xyc-modal-btns .xyc-btn.primary{color:#91cac4;}
+.xyc-modal-x{position:absolute;right:10px;top:8px;width:40px;height:40px;display:none;align-items:center;justify-content:center;border:0;background:transparent;color:#333;font-size:24px;line-height:1;cursor:pointer;z-index:2;}
+.xyc-modal-box.xyc-prop .xyc-modal-x{display:flex;}
 .xyc-pick-list{display:flex;flex-direction:column;gap:2px;}
-.xyc-pick-item{display:flex;justify-content:space-between;align-items:center;gap:10px;width:100%;box-sizing:border-box;background:transparent;border:0;border-bottom:1px solid #2d2d2d;color:#e5e5e5;padding:10px 6px;font-size:13px;text-align:left;cursor:pointer;}
-.xyc-pick-item:active,.xyc-pick-item:hover{background:#2a2a2a;}
-.xyc-pick-item b{font-weight:normal;color:#f0f0f0;}
-.xyc-pick-item span{font-size:12px;color:#8fa0b5;text-align:right;}
-.xyc-list-row{display:flex;align-items:center;gap:8px;padding:9px 10px;border-bottom:1px solid #2c2c2c;}
-
+.xyc-pick-item{display:flex;justify-content:space-between;align-items:center;gap:10px;width:100%;box-sizing:border-box;background:transparent;border:0;color:#fff;padding:12px 4px;font-size:15px;text-align:left;cursor:pointer;}
+.xyc-pick-item:active,.xyc-pick-item:hover{background:rgba(255,255,255,.08);}
+.xyc-pick-item b{font-weight:normal;color:#fff;}
+.xyc-pick-item span{font-size:12px;color:#91cac4;text-align:right;}
+.xyc-list-row{display:flex;align-items:center;gap:8px;padding:9px 10px;border-bottom:1px solid rgba(255,255,255,.12);}
 
 .setting-note{font-size:12px;color:#e53e3e;font-weight:bold;margin-top:10px;}
 .dl-scroll{max-height:180px;overflow-y:auto;}
@@ -1327,7 +1338,7 @@ body.has-bg.dark-mode .mp-ip{background:rgba(20,20,20,.3);}}
 <div class="settings-card">
 <div class="setting-header">
 <div class="setting-title" data-zh="关于 XYCL启动器" data-en="About XYCL Launcher">关于 XYCL启动器</div>
-<div class="setting-value-group"><span id="aboutVersionText" style="font-size:14px;font-weight:bold;color:var(--primary);">V0.00.5</span></div>
+<div class="setting-value-group"><span id="aboutVersionText" style="font-size:14px;font-weight:bold;color:var(--primary);">V0.00.6</span></div>
 </div>
 <div style="display:flex;gap:10px;margin-top:10px;">
 <button class="check-update-btn" style="flex:1;" onclick="openUpdatePrefs()" data-zh="更新" data-en="Updates">更新</button>
@@ -1411,14 +1422,14 @@ body.has-bg.dark-mode .mp-ip{background:rgba(20,20,20,.3);}}
 <div class="xyc-topbar">
 <button class="xyc-btn" id="xycAdd">添加新的按键</button>
 <button class="xyc-btn done" id="xycDone">完成</button>
-<button class="xyc-btn xyc-menu-btn" id="xycMenu">⋮</button>
 </div>
 <div class="xyc-action-row" id="xycActionRow">
-<button class="xyc-btn danger" id="xycDelBtn">删除</button>
-<button class="xyc-btn danger" id="xycCloneBtn">复制</button>
+<button class="xyc-btn" id="xycDelBtn">删除</button>
+<button class="xyc-btn" id="xycCloneBtn">复制</button>
 </div>
 <div class="xyc-modal" id="xycModal">
 <div class="xyc-modal-box">
+<button type="button" class="xyc-modal-x" id="xycModalX">✕</button>
 <div class="xyc-modal-title" id="xycModalTitle"></div>
 <div class="xyc-modal-body" id="xycModalBody"></div>
 <div class="xyc-modal-btns" id="xycModalBtns"></div>
@@ -2850,9 +2861,13 @@ var all=[];for(var i=0;i<xyc.joysticks.length;i++)all.push({it:xyc.joysticks[i],
 for(var q=0;q<all.length;q++){
 var it=all[q].it,type=all[q].type,el=document.createElement('div');
 el.className='xyc-item'+(type==='j'?' joystick':'')+(xyc.sel===it.uid?' sel':'');el.setAttribute('data-uid',String(it.uid));xycPlace(el,it);
-if(type==='c'&&it.opacity<1)el.style.opacity=String(it.opacity);
+if(type==='j'){var kn=document.createElement('span');kn.className='xyc-knob';el.appendChild(kn);}
+else{
+if(it.opacity<1)el.style.opacity=String(it.opacity);
 var lb=document.createElement('span');lb.className='xyc-label';lb.textContent=xycItemLabel(it,type);el.appendChild(lb);
-var hd=document.createElement('span');hd.className='xyc-handle';hd.textContent='◢';el.appendChild(hd);canvas.appendChild(el);
+if(xyc.sel===it.uid){var hd=document.createElement('span');hd.className='xyc-handle';el.appendChild(hd);}
+}
+canvas.appendChild(el);
 }
 }
 function xycUpdateLabel(it){
@@ -2892,18 +2907,23 @@ var canvas=document.getElementById('xycCanvas');if(!canvas||!xyc.screen)return;
 var cw=canvas.clientWidth,ch=canvas.clientHeight,shorter=Math.min(xyc.screen.w,xyc.screen.h);
 var wDp=Math.max(12,Math.min(300,Math.round(it.w*shorter))),hDp=Math.max(12,Math.min(300,Math.round(it.h*shorter)));
 var h='';
-if(!isJ)h+='<div class="xyc-field"><div class="xyc-field-label">'+xycT('名称','Name')+'</div><input id="xycPName" class="xyc-inp" value="'+escAttr(it.name)+'" placeholder="'+xycT('按钮名称','Button name')+'"></div>';
-h+='<div class="xyc-field"><div class="xyc-subrow"><span>'+xycT('大小','Size')+'</span><span id="xycPSizeVal">'+wDp+'dp</span></div><input id="xycPSize" class="xyc-range" type="range" min="12" max="300" step="1" value="'+wDp+'"></div>';
-h+='<div class="xyc-field"><div class="xyc-subrow"><span>'+xycT('宽','Width')+'</span><span id="xycPWidthVal">'+wDp+'dp</span></div><input id="xycPWidth" class="xyc-range" type="range" min="12" max="300" step="1" value="'+wDp+'"><div class="xyc-subrow"><span>'+xycT('高','Height')+'</span><span id="xycPHeightVal">'+hDp+'dp</span></div><input id="xycPHeight" class="xyc-range" type="range" min="12" max="300" step="1" value="'+hDp+'"></div>';
 if(!isJ){
-h+='<div class="xyc-field"><div class="xyc-field-label">'+xycT('映射','Mapping')+'</div><div class="xyc-map-grid">';
+h+='<div class="xyc-field"><div class="xyc-field-label">'+xycT('名称','Name')+'</div><input id="xycPName" class="xyc-inp" value="'+escAttr(it.name)+'" placeholder="'+xycT('按钮名称','Button name')+'"></div>';
+h+='<div class="xyc-field"><div class="xyc-field-label">'+xycT('大小','Size')+'</div><input id="xycPSize" class="xyc-range" type="range" min="12" max="300" step="1" value="'+wDp+'"></div>';
+h+='<div class="xyc-field"><div class="xyc-subrow"><span>'+xycT('宽','Width')+'</span><span id="xycPWidthVal">'+wDp+'dp</span></div><input id="xycPWidth" class="xyc-range" type="range" min="12" max="300" step="1" value="'+wDp+'"></div>';
+h+='<div class="xyc-field"><div class="xyc-subrow"><span>'+xycT('高','Height')+'</span><span id="xycPHeightVal">'+hDp+'dp</span></div><input id="xycPHeight" class="xyc-range" type="range" min="12" max="300" step="1" value="'+hDp+'"></div>';
+h+='<div class="xyc-field"><div class="xyc-field-label">'+xycT('按键映射','Key mapping')+'</div><div class="xyc-map-grid">';
 for(var k=0;k<4;k++)h+='<button type="button" class="xyc-map-btn" id="xycPMap'+k+'">'+escAttr(xycKeyLabel(it.keys[k]))+'</button>';
 h+='</div></div>';
-h+='<label class="xyc-check"><input type="checkbox" id="xycPToggle"'+(it.toggle?' checked':'')+'> '+xycT('切换触发','Toggleable')+'</label>';
-h+='<div class="xyc-field"><div class="xyc-subrow"><span>'+xycT('不透明度','Button Opacity')+'</span><span id="xycPOpVal">'+Math.round(it.opacity*100)+'%</span></div><input id="xycPOpacity" class="xyc-range" type="range" min="15" max="100" step="1" value="'+Math.round(it.opacity*100)+'"></div>';
+h+='<div class="xyc-switch-row"><span>'+xycT('切换触发','Toggleable')+'</span><label class="xyc-switch"><input type="checkbox" id="xycPToggle"'+(it.toggle?' checked':'')+'><span class="xyc-switch-track"></span></label></div>';
+h+='<div class="xyc-field"><div class="xyc-subrow"><span>'+xycT('按键不透明度','Button Opacity')+'</span><span id="xycPOpVal">'+Math.round(it.opacity*100)+'%</span></div><input id="xycPOpacity" class="xyc-range" type="range" min="15" max="100" step="1" value="'+Math.round(it.opacity*100)+'"></div>';
+}else{
+h+='<div class="xyc-field"><div class="xyc-field-label">'+xycT('大小','Size')+'</div><input id="xycPSize" class="xyc-range" type="range" min="12" max="300" step="1" value="'+wDp+'"></div>';
+h+='<div class="xyc-field"><div class="xyc-subrow"><span>'+xycT('宽','Width')+'</span><span id="xycPWidthVal">'+wDp+'dp</span></div><input id="xycPWidth" class="xyc-range" type="range" min="12" max="300" step="1" value="'+wDp+'"></div>';
+h+='<div class="xyc-field"><div class="xyc-subrow"><span>'+xycT('高','Height')+'</span><span id="xycPHeightVal">'+hDp+'dp</span></div><input id="xycPHeight" class="xyc-range" type="range" min="12" max="300" step="1" value="'+hDp+'"></div>';
 }
 var body=document.createElement('div');body.innerHTML=h;
-xycShowModal('',body,[{label:xycT('删除','Delete'),onClick:xycDeleteSelected},{label:xycT('复制','Clone'),onClick:xycCloneSelected},{label:xycT('完成','Done'),primary:true,onClick:xycClosePanel}]);
+xycShowModal('',body,[]);
 var box=document.querySelector('#xycModal .xyc-modal-box');if(box)box.classList.add('xyc-prop');
 function setDims(wdp,hdp){
 wdp=Math.max(12,Math.min(300,Math.round(wdp)));hdp=Math.max(12,Math.min(300,Math.round(hdp)));
@@ -2925,7 +2945,6 @@ var pw=document.getElementById('xycPWidth');if(pw)pw.addEventListener('input',fu
 var ph=document.getElementById('xycPHeight');if(ph)ph.addEventListener('input',function(){var d=parseFloat(this.value)||12;setDims(isJ?d:it.w*shorter,d);if(isJ){var ww=document.getElementById('xycPWidth');if(ww)ww.value=String(d);}});
 xycUpdateActionRow();
 }
-
 function xycOpenKeyPicker(slot){
 var info=xycFindByUid(xyc.sel);if(!info||info.type!=='c')return;var it=info.it;
 var list=document.createElement('div');list.className='xyc-pick-list';
@@ -3016,7 +3035,10 @@ for(var i=0;i<items.length;i++){
 xycShowModal(xycT('键位布局','Controls'),list,[{label:xycT('取消','Cancel'),onClick:xycModalClose}]);
 }
 function xycOpenAddMenu(){
-xycShowModal(xycT('添加','Add'),'',[{label:xycT('按键','Button'),onClick:function(){xycModalClose();xycAddControl();}},{label:xycT('摇杆','Joystick'),onClick:function(){xycModalClose();xycAddJoystick();}},{label:xycT('取消','Cancel'),onClick:xycModalClose}]);
+var list=document.createElement('div');list.className='xyc-pick-list';
+var items=[[xycT('按键','Button'),xycAddControl],[xycT('摇杆','Joystick'),xycAddJoystick]];
+for(var i=0;i<items.length;i++){(function(label,fn){var b=document.createElement('button');b.type='button';b.className='xyc-pick-item';var t=document.createElement('b');t.textContent=label;b.appendChild(t);b.addEventListener('click',function(){xycModalClose();fn();});list.appendChild(b);})(items[i][0],items[i][1]);}
+xycShowModal('',list,[]);
 }
 function xycApplyBg(){
 var bg=document.getElementById('xycBg');if(!bg)return;bg.innerHTML='';
@@ -3070,7 +3092,7 @@ addBtn.addEventListener('pointerup',clearAdd);addBtn.addEventListener('pointerca
 addBtn.addEventListener('click',function(e){if(addLong){addLong=false;e.preventDefault();e.stopPropagation();return;}xycAddControl();});
 }
 on('xycDone','click',function(){xycConfirm(xycT('您确定要退出？','Are you sure you want to exit?'),'',xycT('保存并退出','Save and exit'),xycT('取消','Cancel'),function(){if(xycSaveTo(xyc.name))xycExitEditor();});});
-on('xycMenu','click',function(){xycOpenMenu();});
+var mx=document.getElementById('xycModalX');if(mx)mx.addEventListener('click',function(){if(xyc.panel!=null)xycClosePanel();else xycModalClose();});
 on('xycDelBtn','click',function(){xycDeleteSelected();});
 on('xycCloneBtn','click',function(){xycCloneSelected();});
 }
@@ -4172,7 +4194,7 @@ var XY_UPDATE_URL = XY_UPDATE_URLS[0];
 var xyLatestVersion = '';
 var xyLatestRaw = '';   /* 原始 github 直链，交给 Java 端拼镜像 */
 var xyLatestSize = 0;   /* Release 资产字节数，用于校验是否下全 */
-var XY_APP_VERSION = '0.00.5';
+var XY_APP_VERSION = '0.00.6';
 var XY_UPDATE_MODE_KEY = 'xyUpdateMode';
 var XY_UPDATE_LAST_KEY = 'xyUpdateLastCheck';
 
