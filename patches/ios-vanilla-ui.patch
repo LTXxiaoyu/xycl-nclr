@@ -20,6 +20,29 @@
                      ("options.controls", Some(Page::Controls)),
                      (
                          "options.language",
+@@ -214,21 +214,5 @@
+                     out.push(inactive(button(x, y, 210.0, tr(key), Act::None)));
+                 }
+-                // horizon-extras: a build without them says where the official one is.
+-                if !horizon_extras() {
+-                    out.push(Widget {
+-                        x: 0.0,
+-                        y: (y + 92.0).min(h - 42.0),
+-                        w,
+-                        h: 9.0,
+-                        kind: WKind::Text {
+-                            text: tr("horizon.plain.official"),
+-                            color: 0xFFA0A0A0,
+-                            centered: true,
+-                        },
+-                        list: false,
+-                        row: 0,
+-                    });
+-                }
+                 out.push(done(h - 27.0));
+                 top = 0.0;
+                 bottom = 0.0;
+
 --- a/crates/horizon-client/src/title/preset_buttons.rs
 +++ b/crates/horizon-client/src/title/preset_buttons.rs
 @@ -70,7 +70,6 @@
