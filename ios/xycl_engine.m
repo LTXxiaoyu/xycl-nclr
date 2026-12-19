@@ -4317,6 +4317,7 @@ static CGFloat NCLRKeyWidthForPosition(NSDictionary *position, NSString *key) {
 + (int)runFromWindow:(UIWindow *)launcherWindow resources:(NSString *)resources
             gameHome:(NSString *)game sessionPath:(NSString *)sessionPath {
     NSFileManager *files = NSFileManager.defaultManager;
+    UIWindowScene *overlayScene = launcherWindow.windowScene;
     NSInteger screenLimit = launcherWindow.screen.maximumFramesPerSecond;
     BOOL highRefresh = screenLimit >= 120 && !NSProcessInfo.processInfo.isLowPowerModeEnabled;
     setenv("HORIZON_IOS_FPS", highRefresh ? "120" : "60", 1);
@@ -4381,6 +4382,7 @@ static CGFloat NCLRKeyWidthForPosition(NSDictionary *position, NSString *key) {
             }
         }
     }
+    [XYCLLaunchOverlay beginInScene:overlayScene gameVersion:resources.lastPathComponent];
     NCLRHardwareGameActive = YES;
     [[NCLRHardwareInput shared] start];
     // The engine picks HDR10 whenever the surface's colorspaces list it, and an
@@ -4404,6 +4406,7 @@ static CGFloat NCLRKeyWidthForPosition(NSDictionary *position, NSString *key) {
             if (nclr_direct_background) nclr_direct_background();
         }];
     int result = horizon_ios_run(resources.UTF8String, game.UTF8String);
+    [XYCLLaunchOverlay end];
     [NSNotificationCenter.defaultCenter removeObserver:background];
     unsetenv("NCLR_MENU_CURSOR_PNG");
     unsetenv("NCLR_MENU_CURSOR_SIZE_POINTS");
@@ -4619,21 +4622,23 @@ static NSString *NCLRResourceObjectPath(NSString *objects, NSString *hash) {
         NSString *out = [NCLRDocuments() stringByAppendingPathComponent:@"horizon-client/26.3"];
         NCLRCreateDirectory(cache);
         NCLRCreateDirectory(objects);
-        NSString *error = nil;
+        NSError *netError = nil;
 
-        NSDictionary *version = [self resourceVersionInCache:cache report:report error:&error];
-        if (!version) { finish(error); return; }
-
-        NSDictionary *client = version[@"downloads"][@"client"];
-        NSDictionary *assets = version[@"assetIndex"];
-        if (![self prepareFile:jarPath metadata:client preferMirror:preferMirror
-                       startValue:0.03 endValue:0.08 report:report error:&error]) {
-            finish(error);
+        report(@"准备 Minecraft 26.3 基础包…", 0.01);
+        if (!XYCLNetEnsureBasePackage(cache, ^(NSString *line, float value) {
+            report(line, 0.01f + 0.86f * MAX(0.0f, MIN(1.0f, value)));
+        }, ^BOOL{
+            return self.cancelRequested;
+        }, &netError)) {
+            finish(netError.localizedDescription ?: @"Minecraft 26.3 基础包准备失败");
             return;
         }
-        NSData *indexData = [self prepareFile:indexPath metadata:assets preferMirror:preferMirror
-                                    startValue:0.08 endValue:0.09 report:report error:&error];
-        if (!indexData) { finish(error); return; }
+        if (self.cancelRequested) { finish(@"下载已取消"); return; }
+        NSData *indexData = [NSData dataWithContentsOfFile:indexPath options:NSDataReadingMappedIfSafe error:nil];
+        if (!indexData.length || ![[NSFileManager defaultManager] fileExistsAtPath:jarPath]) {
+            finish(@"Minecraft 26.3 基础包不完整，请重试");
+            return;
+        }
         id index = [NSJSONSerialization JSONObjectWithData:indexData options:0 error:nil];
         NSDictionary *objectsMap = [index isKindOfClass:NSDictionary.class] ? index[@"objects"] : nil;
         if (![objectsMap isKindOfClass:NSDictionary.class] || objectsMap.count == 0) {
@@ -4668,7 +4673,7 @@ static NSString *NCLRResourceObjectPath(NSString *objects, NSString *hash) {
                 NSTimeInterval now = NSProcessInfo.processInfo.systemUptime;
                 if (now - lastScanReport >= 0.25) {
                     report([NSString stringWithFormat:@"校验本地资源缓存 %lu/%lu…",
-                            (unsigned long)scanned, (unsigned long)sizes.count], 0.09);
+                            (unsigned long)scanned, (unsigned long)sizes.count], 0.88f);
                     lastScanReport = now;
                 }
                 scanned++;
@@ -4722,7 +4727,7 @@ static NSString *NCLRResourceObjectPath(NSString *objects, NSString *hash) {
                 line = [line stringByAppendingFormat:@"\nBMCLAPI %lu / 官方 %lu",
                         (unsigned long)mirrorCount, (unsigned long)officialCount];
             }
-            report(line, 0.09 + 0.81 * fraction);
+            report(line, 0.88 + 0.03 * fraction);
         };
         void (^downloadBatch)(NSArray<NSString *> *, NSInteger) = ^(NSArray<NSString *> *batch, NSInteger limit) {
             NSOperationQueue *assetQueue = [NSOperationQueue new];
@@ -4806,7 +4811,7 @@ static NSString *NCLRResourceObjectPath(NSString *objects, NSString *hash) {
 
         // Every table is generated from the player's own client.jar, so the
         // app ships no Mojang-derived data.
-        report(@"生成并组装游戏资源…", 0.90);
+        report(@"生成并组装游戏资源…", 0.92);
         NSString *destination = out;
         out = [out stringByAppendingString:@".preparing"];
         NSFileManager *files = NSFileManager.defaultManager;

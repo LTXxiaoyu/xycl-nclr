@@ -1,6 +1,7 @@
 #import "XYCLBridge.h"
 #import "XYCLWebViewController.h"
 #import "XYCLControls.h"
+#import "XYCLNet.h"
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
 #import <AVFoundation/AVFoundation.h>
 #import <ifaddrs.h>
@@ -52,6 +53,7 @@
 - (void)pickBackgroundOfKind:(NSString *)kind;
 - (void)storeBackgroundPath:(NSString *)urlPath kind:(NSString *)kind;
 - (void)reloadStorage;
+- (void)catalogDownloadMod:(NSString *)identifier title:(NSString *)title;
 @end
 
 static NSString *XYCLJSONString(id object) {
@@ -437,6 +439,116 @@ static BOOL XYCLWriteShaderPackSelection(NSString *value) {
         if ([mod.name isEqualToString:name]) return mod;
     }
     return nil;
+}
+
+static NSDictionary *XYCLModCatalogResponse(NSString *query, NSString *category, NSString **errorOut) {
+    NSError *error = nil;
+    NSDictionary *catalog = XYCLNetCatalog(NO, &error);
+    if (![catalog isKindOfClass:[NSDictionary class]]) {
+        if (errorOut) *errorOut = error.localizedDescription ?: @"内容仓库暂时无法访问";
+        return nil;
+    }
+    NSArray *items = [catalog[@"items"] isKindOfClass:[NSArray class]] ? catalog[@"items"] : @[];
+    XYCLStore *store = [XYCLStore shared];
+    [store reloadMods];
+    NSMutableSet *installed = [NSMutableSet set];
+    for (XYCLMod *mod in store.mods) {
+        if (mod.name.length) [installed addObject:mod.name];
+    }
+    NSArray *tokens = [[query lowercaseString] componentsSeparatedByCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+    NSMutableArray *hits = [NSMutableArray array];
+    for (NSDictionary *item in items) {
+        if (![item isKindOfClass:[NSDictionary class]]) continue;
+        NSString *kind = [item[@"kind"] isKindOfClass:[NSString class]] ? item[@"kind"] : @"";
+        if ([kind isEqualToString:@"base"]) continue;
+        if (category.length && ![kind isEqualToString:category]) continue;
+        NSString *identifier = [item[@"id"] isKindOfClass:[NSString class]] ? item[@"id"] : @"";
+        NSString *name = [item[@"name"] isKindOfClass:[NSString class]] ? item[@"name"] : identifier;
+        NSString *desc = [item[@"description"] isKindOfClass:[NSString class]] ? item[@"description"] : @"";
+        NSString *author = [item[@"author"] isKindOfClass:[NSString class]] ? item[@"author"] : @"";
+        NSMutableString *hay = [NSMutableString stringWithFormat:@"%@ %@ %@ %@", identifier, name, desc, author];
+        id cats = item[@"categories"];
+        if ([cats isKindOfClass:[NSArray class]]) [hay appendFormat:@" %@", [cats componentsJoinedByString:@" "]];
+        hay = [[hay lowercaseString] mutableCopy];
+        BOOL matches = YES;
+        for (NSString *token in tokens) {
+            if (token.length && [hay rangeOfString:token].location == NSNotFound) { matches = NO; break; }
+        }
+        if (!matches) continue;
+        NSString *url = [item[@"url"] isKindOfClass:[NSString class]] ? item[@"url"] : @"";
+        NSString *asset = url.length ? url.lastPathComponent : @"";
+        NSNumber *size = [item[@"size"] isKindOfClass:[NSNumber class]] ? item[@"size"] : @0;
+        [hits addObject:@{
+            @"id": identifier,
+            @"title": name,
+            @"desc": desc,
+            @"author": author,
+            @"downloads": @0,
+            @"icon": [item[@"icon"] isKindOfClass:[NSString class]] ? item[@"icon"] : @"",
+            @"version": [item[@"version"] isKindOfClass:[NSString class]] ? item[@"version"] : @"",
+            @"size": size,
+            @"installed": @(asset.length && [installed containsObject:asset]),
+            @"url": url,
+            @"kind": kind
+        }];
+    }
+    return @{@"ok": @YES, @"catalog": @YES, @"hits": hits, @"total": @(hits.count), @"hasMore": @NO, @"loader": @"Horizon", @"version": @"26.3"};
+}
+
+- (void)catalogDownloadMod:(NSString *)identifier title:(NSString *)title {
+    NSString *wantedTitle = title.length ? title : (identifier ?: @"");
+    __weak typeof(self) weakSelf = self;
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        void (^finish)(BOOL, NSString *) = ^(BOOL success, NSString *message) {
+            NSString *payload = XYCLJSONString(@{@"ok": @(success), @"message": message ?: @"", @"title": wantedTitle, @"id": identifier ?: @""}) ?: @"{}";
+            NSString *js = [NSString stringWithFormat:@"window.xyOnCatalogDone && window.xyOnCatalogDone(%@);", XYCLJSArg(payload)];
+            dispatch_async(dispatch_get_main_queue(), ^{ [weakSelf.controller evalJS:js]; });
+        };
+        if (identifier.length == 0) { finish(NO, @"找不到这个模组"); return; }
+        NSError *error = nil;
+        NSDictionary *catalog = XYCLNetCatalog(NO, &error);
+        if (![catalog isKindOfClass:[NSDictionary class]]) { finish(NO, error.localizedDescription ?: @"内容仓库暂时无法访问"); return; }
+        NSArray *items = [catalog[@"items"] isKindOfClass:[NSArray class]] ? catalog[@"items"] : @[];
+        NSDictionary *item = nil;
+        for (NSDictionary *entry in items) {
+            if ([entry isKindOfClass:[NSDictionary class]] && [entry[@"kind"] isEqual:@"mod"] && [entry[@"id"] isEqual:identifier]) { item = entry; break; }
+        }
+        if (!item) { finish(NO, @"内容仓库中找不到这个模组"); return; }
+        NSString *url = [item[@"url"] isKindOfClass:[NSString class]] ? item[@"url"] : @"";
+        NSString *asset = url.length ? url.lastPathComponent : @"";
+        if (![[asset lowercaseString] hasSuffix:@".hmod"]) { finish(NO, @"这个模组文件格式不受支持"); return; }
+        XYCLStore *store = [XYCLStore shared];
+        NSString *directory = store.modsDirectory ?: @"";
+        [[NSFileManager defaultManager] createDirectoryAtPath:directory withIntermediateDirectories:YES attributes:nil error:nil];
+        NSString *destination = [directory stringByAppendingPathComponent:asset];
+        NSString *sha = [item[@"sha256"] isKindOfClass:[NSString class]] ? item[@"sha256"] : @"";
+        unsigned long long size = [item[@"size"] respondsToSelector:@selector(unsignedLongLongValue)] ? [item[@"size"] unsignedLongLongValue] : 0;
+        __block CFAbsoluteTime lastReport = 0;
+        BOOL fetched = XYCLNetDownload(url, destination, sha, size, ^(unsigned long long received, unsigned long long total, NSString *route) {
+            CFAbsoluteTime now = CFAbsoluteTimeGetCurrent();
+            if (now - lastReport < 0.25 && received < total) return;
+            lastReport = now;
+            NSInteger percent = total > 0 ? (NSInteger)(received * 100ULL / total) : 0;
+            NSString *line = [NSString stringWithFormat:@"正在下载 %@ %ld%% · %.1f / %.1f MB", wantedTitle, (long)percent, received / 1048576.0, total / 1048576.0];
+            if (route.length) line = [line stringByAppendingFormat:@" · %@", route];
+            NSString *payload = XYCLJSONString(@{@"title": wantedTitle, @"pct": @(percent), @"line": line}) ?: @"{}";
+            NSString *js = [NSString stringWithFormat:@"window.xyOnCatalogProgress && window.xyOnCatalogProgress(%@);", XYCLJSArg(payload)];
+            dispatch_async(dispatch_get_main_queue(), ^{ [weakSelf.controller evalJS:js]; });
+        }, ^BOOL{ return NO; }, &error);
+        if (!fetched) { finish(NO, error.localizedDescription ?: @"下载失败"); return; }
+        [store reloadMods];
+        XYCLMod *installedMod = nil;
+        for (XYCLMod *mod in store.mods) {
+            if ([mod.name isEqualToString:asset]) { installedMod = mod; break; }
+        }
+        if (installedMod) [store setMod:installedMod enabled:YES];
+        NSString *prefix = [identifier stringByAppendingString:@"-"];
+        for (XYCLMod *mod in [store.mods copy]) {
+            if (![mod.name isEqualToString:asset] && [mod.name hasPrefix:prefix]) [store deleteMod:mod];
+        }
+        [store reloadMods];
+        finish(YES, @"安装完成，已启用");
+    });
 }
 
 #pragma mark - Logs
@@ -1467,12 +1579,27 @@ static BOOL XYCLWriteShaderPackSelection(NSString *value) {
         return nil;
     }
     if ([method isEqualToString:@"searchMods"]) {
-        return XYCLJSONString(@{@"ok": @YES, @"items": @[], @"total": @0}) ?: @"{}";
+        NSString *error = nil;
+        NSDictionary *response = XYCLModCatalogResponse(XYCLStringArg(arguments, 0), XYCLStringArg(arguments, 1), &error);
+        if (!response) response = @{@"ok": @NO, @"err": error ?: @"内容仓库暂时无法访问", @"hits": @[], @"catalog": @YES};
+        return XYCLJSONString(response) ?: @"{}";
     }
     if ([method isEqualToString:@"searchModsAsync"]) {
-        NSString *json = XYCLJSONString(@{@"ok": @YES, @"items": @[], @"total": @0, @"hasMore": @NO}) ?: @"{}";
-        NSString *js = [NSString stringWithFormat:@"window.onModSearchResult && window.onModSearchResult(%@);", XYCLJSArg(json)];
-        dispatch_async(dispatch_get_main_queue(), ^{ [self.controller evalJS:js]; });
+        NSString *query = XYCLStringArg(arguments, 0);
+        NSString *category = XYCLStringArg(arguments, 1);
+        __weak typeof(self) weakSelf = self;
+        dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+            NSString *error = nil;
+            NSDictionary *response = XYCLModCatalogResponse(query, category, &error);
+            if (!response) response = @{@"ok": @NO, @"err": error ?: @"内容仓库暂时无法访问", @"hits": @[], @"catalog": @YES};
+            NSString *json = XYCLJSONString(response) ?: @"{}";
+            NSString *js = [NSString stringWithFormat:@"window.onModSearchResult && window.onModSearchResult(%@);", XYCLJSArg(json)];
+            dispatch_async(dispatch_get_main_queue(), ^{ [weakSelf.controller evalJS:js]; });
+        });
+        return nil;
+    }
+    if ([method isEqualToString:@"catalogDownload"]) {
+        [self catalogDownloadMod:XYCLStringArg(arguments, 0) title:XYCLStringArg(arguments, 1)];
         return nil;
     }
     if ([method isEqualToString:@"cancelModCheck"] ||
@@ -1586,7 +1713,7 @@ static BOOL XYCLWriteShaderPackSelection(NSString *value) {
     }
     if ([method isEqualToString:@"getAppVersion"]) {
         NSString *version = [NSBundle.mainBundle objectForInfoDictionaryKey:@"CFBundleShortVersionString"];
-        return version.length ? version : @"0.00.6";
+    return version.length ? version : @"0.00.7";
     }
     if ([method isEqualToString:@"getSystemLang"]) {
         NSString *language = NSLocale.preferredLanguages.firstObject ?: @"";

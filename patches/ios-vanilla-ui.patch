@@ -1,0 +1,50 @@
+--- a/crates/horizon-client-render/src/options_ui.rs
++++ b/crates/horizon-client-render/src/options_ui.rs
+@@ -43,7 +43,7 @@
+ /// False only in a game built without the `horizon-extras` feature (docs/forking.md), which says
+ /// so once at startup: the Options screen then has vanilla's Telemetry Data slot instead of
+ /// Horizon Settings and Mods, and Credits & Attribution names the official build.
+-pub static HORIZON_EXTRAS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
++pub static HORIZON_EXTRAS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+ fn horizon_extras() -> bool {
+     HORIZON_EXTRAS.load(std::sync::atomic::Ordering::Relaxed)
+ }
+--- a/crates/horizon-client-render/src/options_ui/layout.rs
++++ b/crates/horizon-client-render/src/options_ui/layout.rs
+@@ -129,7 +129,7 @@
+                     ("options.sounds", Some(Page::Sound)),
+                     // Video Settings... opens Horizon's graphics screen, which holds every
+                     // video option, as Sodium's replaces vanilla's.
+-                    ("options.video", Some(Page::Graphics)),
++                    ("options.video", Some(Page::Video)),
+                     ("options.controls", Some(Page::Controls)),
+                     (
+                         "options.language",
+--- a/crates/horizon-client/src/title/preset_buttons.rs
++++ b/crates/horizon-client/src/title/preset_buttons.rs
+@@ -70,7 +70,6 @@
+                 // CommonButtons' icon buttons; Horizon's Join a Friend (an
+                 // invite code) sits behind vanilla's Friends button.
+                 for (i, (key, plain, id, icon)) in [
+-                    ("horizon.mods.screen.title", "Mods", 9, "icon/mods"),
+                     ("gui.friends.open", "Friends", 5, "friends/friends"),
+                     ("options.language", "Language...", 6, "icon/language"),
+                     (
+--- a/crates/horizon-client-render/src/hud.rs
++++ b/crates/horizon-client-render/src/hud.rs
+@@ -1347,15 +1347,6 @@
+                 }
+                 images.push(image);
+             }
+-        }
+-        // The title screen's "JAVA EDITION" banner reads "RUST EDITION".
+-        if let Some(edition) = images
+-            .iter_mut()
+-            .find(|i| i.0 == crate::title_edition::SPRITE)
+-            && let Some(pixels) =
+-                crate::title_edition::rust_edition(edition.1, edition.2, &edition.3)
+-        {
+-            edition.3 = pixels;
+         }
+         images.push(("horizon/white".into(), 4, 4, vec![255; 64]));
+         // The main menu's Mods button, unless a pack brought its own icon.

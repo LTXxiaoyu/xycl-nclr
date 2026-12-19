@@ -231,7 +231,6 @@ body.dark-mode .custom-select-list,body.dark-mode .dl-list,body.dark-mode .acc-l
 .xyc-item.joystick{border-radius:50%;border:1px solid rgba(255,255,255,.9);background:rgba(0,0,0,.10);}
 .xyc-knob{position:absolute;left:50%;top:50%;width:40%;height:40%;transform:translate(-50%,-50%);border-radius:50%;background:#000;pointer-events:none;}
 .xyc-label{font-size:13px;line-height:1;color:#fff;pointer-events:none;white-space:nowrap;overflow:hidden;text-overflow:clip;max-width:100%;padding:0 2px;box-sizing:border-box;}
-.xyc-handle{position:absolute;right:-11px;bottom:-11px;width:22px;height:22px;border-radius:50%;background:#91cac4;cursor:nwse-resize;touch-action:none;}
 .xyc-action-row{position:fixed;z-index:30;display:none;gap:12px;transform:translateX(-50%);}
 .xyc-action-row.show{display:flex;}
 .xyc-action-row .xyc-btn{height:38px;padding:0 20px;border-radius:4px;font-size:14px;font-weight:normal;background:#5b5b5b;border:none;color:#fff;}
@@ -1338,7 +1337,7 @@ body.has-bg.dark-mode .mp-ip{background:rgba(20,20,20,.3);}}
 <div class="settings-card">
 <div class="setting-header">
 <div class="setting-title" data-zh="关于 XYCL启动器" data-en="About XYCL Launcher">关于 XYCL启动器</div>
-<div class="setting-value-group"><span id="aboutVersionText" style="font-size:14px;font-weight:bold;color:var(--primary);">V0.00.6</span></div>
+<div class="setting-value-group"><span id="aboutVersionText" style="font-size:14px;font-weight:bold;color:var(--primary);">V0.00.7</span></div>
 </div>
 <div style="display:flex;gap:10px;margin-top:10px;">
 <button class="check-update-btn" style="flex:1;" onclick="openUpdatePrefs()" data-zh="更新" data-en="Updates">更新</button>
@@ -2561,19 +2560,54 @@ return;
 }
 if(res.loader)modFilterInfo.loader=res.loader;
 if(res.version)modFilterInfo.ver=res.version;
-const head='<div class="mod-result-head">'+(zh?'全部版本':'All versions')+' / '+escHtml(res.loader||'')+'</div>';
-if(!res.hits||!res.hits.length){list.innerHTML=head+'<div class="mod-empty">'+(zh?'未找到匹配的内容':'No results')+'</div>';return;}
+const catalog=!!res.catalog;
+const head=catalog?'<div class="mod-result-head">'+(zh?'Horizon 内容 · 26.3':'Horizon content · 26.3')+'</div>':'<div class="mod-result-head">'+(zh?'全部版本':'All versions')+' / '+escHtml(res.loader||'')+'</div>';
+if(!res.hits||!res.hits.length){list.innerHTML=head+'<div class="mod-empty">'+(catalog?(zh?'暂无内容':'No content'):(zh?'未找到匹配的内容':'No results'))+'</div>';return;}
 let html=head;
 for(let i=0;i<res.hits.length;i++){
 const m=res.hits[i];
 const nm=String(m.title).replace(/</g,'&lt;');
 const nmArg=String(m.title).replace(/\\/g,'\\\\').replace(/'/g,"\\'").replace(/</g,'');
+const idArg=String(m.id).replace(/\\/g,'\\\\').replace(/'/g,"\\'");
 const iconHtml=m.icon?'<img class="mc-mod-icon" src="'+String(m.icon).replace(/"/g,'')+'" onerror="this.remove()">':'<span class="mc-mod-icon mc-mod-icon-ph"></span>';
 const descRaw=String(m.desc||'').replace(/</g,'&lt;').replace(/"/g,'&quot;');
+if(catalog){
+const sizeMb=(Number(m.size||0)/1048576).toFixed(1);
+let meta=(zh?'作者：':'Author: ')+escHtml(m.author||'?')+(m.version?' · v'+escHtml(m.version):'')+' · '+sizeMb+' MB'+(m.installed?' · '+(zh?'已安装':'Installed'):'');
+const btn=m.installed?'<button class="download-btn" disabled>'+(zh?'已安装':'Installed')+'</button>':'<button class="download-btn" onclick="installCatalogMod(\''+idArg+'\',this,\''+nmArg+'\')">'+(zh?'下载':'Download')+'</button>';
+html+='<div class="mc-mod-card" data-mid="'+String(m.id).replace(/"/g,'&quot;')+'" data-desc="'+descRaw+'">'+iconHtml+'<div class="mc-mod-info"><span class="mc-mod-name">'+nm+'</span><span class="mc-mod-desc">'+descRaw+'</span><span class="mc-mod-meta">'+meta+'</span></div>'+btn+'</div>';
+}else{
 html+='<div class="mc-mod-card" data-mid="'+m.id+'" data-desc="'+descRaw+'">'+iconHtml+'<div class="mc-mod-info"><span class="mc-mod-name">'+nm+'</span><span class="mc-mod-desc">'+descRaw+'</span><span class="mc-mod-meta">'+(zh?'作者：':'Author: ')+escHtml(m.author||'?')+' · '+(zh?'下载量':'Downloads ')+modDownloadsText(m.downloads||0)+'</span></div>'+'<button class="download-btn" onclick="installModById(\''+m.id+'\',this,\''+nmArg+'\')">'+(zh?'下载':'Download')+'</button>'+'</div>';
+}
 }
 list.innerHTML=html;
 }
+function installCatalogMod(id,btn,title){
+const zh=currentLang==='zh';
+if(btn){btn.disabled=true;btn.textContent=zh?'下载中..':'Downloading...';}
+try{xyPrepToast((zh?'正在下载 ':'Downloading ')+title);}catch(e){}
+try{Android.catalogDownload(id,title);}catch(e){
+try{xyPrepToastClose();}catch(x){}
+if(btn){btn.disabled=false;btn.textContent=zh?'下载':'Download';}
+showToast((zh?'下载失败：':'Failed: ')+String((e&&e.message)||e),'error');
+}
+}
+window.xyOnCatalogProgress=function(json){
+try{const r=JSON.parse(json);if(r&&r.line)xyPrepToast(r.line);}catch(e){}
+};
+window.xyOnCatalogDone=function(json){
+let r={ok:false,message:''};
+try{r=JSON.parse(json);}catch(e){r={ok:false,message:String(json)};}
+const zh=currentLang==='zh';
+try{xyPrepToastClose();}catch(e){}
+const ok=!!r.ok;
+const msg=r.message||(ok?(zh?'安装完成':'Installed'):(zh?'下载失败':'Failed'));
+showToast((r.title?r.title+' ':'')+msg,ok?'complete':'error');
+try{uiLog('catalog '+(ok?'ok ':'fail ')+(r.id||'')+' '+msg);}catch(e){}
+try{playSound(ok?'click.mp4':'error.mp4');}catch(e){}
+try{loadMods();}catch(e){}
+if(document.getElementById('view-mod-download').classList.contains('active'))renderModList(document.getElementById('modSearchInput').value);
+};
 function filterMods(){renderModList(document.getElementById('modSearchInput').value);}
 function mvLoaderDefs(){
   var zh=currentLang==="zh";
@@ -2865,7 +2899,6 @@ if(type==='j'){var kn=document.createElement('span');kn.className='xyc-knob';el.
 else{
 if(it.opacity<1)el.style.opacity=String(it.opacity);
 var lb=document.createElement('span');lb.className='xyc-label';lb.textContent=xycItemLabel(it,type);el.appendChild(lb);
-if(xyc.sel===it.uid){var hd=document.createElement('span');hd.className='xyc-handle';el.appendChild(hd);}
 }
 canvas.appendChild(el);
 }
@@ -3052,18 +3085,14 @@ if(!item){if(t===canvas){xyc.sel=null;xycClosePanel();xycHideActionRow();xycRend
 var info=xycFindByUid(parseInt(item.getAttribute('data-uid'),10));if(!info)return;
 xyc.sel=info.it.uid;xycRenderCanvas();
 var cw=canvas.clientWidth,ch=canvas.clientHeight;
-xyc.drag={it:info.it,type:info.type,resize:!!(t.classList&&t.classList.contains('xyc-handle')),sx:e.clientX,sy:e.clientY,x:info.it.x,y:info.it.y,w:info.it.w,h:info.it.h,cw:cw,ch:ch,moved:false};
+xyc.drag={it:info.it,type:info.type,sx:e.clientX,sy:e.clientY,x:info.it.x,y:info.it.y,cw:cw,ch:ch,moved:false};
 try{e.preventDefault();}catch(ex){}
 }
 function xycPointerMove(e){
 var d=xyc.drag;if(!d)return;var dx=e.clientX-d.sx,dy=e.clientY-d.sy;
 if(!d.moved&&Math.abs(dx)+Math.abs(dy)<8)return;
 if(!d.moved){d.moved=true;xycClosePanel();xycHideActionRow();}
-var m=Math.min(d.cw,d.ch);
-if(d.resize){
-if(d.type==='j'){var nw=Math.max(12/m,Math.min(300/m,(d.w+(dx+dy)/m)/2));d.it.w=nw;d.it.h=nw;d.it.x=d.x+(nw-d.w)*m/(2*d.cw);d.it.y=d.y+(nw-d.h)*m/(2*d.ch);}
-else{var nw2=Math.max(12/m,Math.min(300/m,d.w+dx/m)),nh2=Math.max(12/m,Math.min(300/m,d.h+dy/m));d.it.w=nw2;d.it.h=nh2;d.it.x=d.x+(nw2-d.w)*m/(2*d.cw);d.it.y=d.y+(nh2-d.h)*m/(2*d.ch);}
-}else{d.it.x=d.x+dx/d.cw;d.it.y=d.y+dy/d.ch;}
+d.it.x=d.x+dx/d.cw;d.it.y=d.y+dy/d.ch;
 xycClamp(d.it,d.cw,d.ch);
 var el=document.querySelector('#xycCanvas .xyc-item[data-uid="'+d.it.uid+'"]');if(el)xycPlace(el,d.it);
 try{e.preventDefault();}catch(ex){}
@@ -4194,7 +4223,7 @@ var XY_UPDATE_URL = XY_UPDATE_URLS[0];
 var xyLatestVersion = '';
 var xyLatestRaw = '';   /* 原始 github 直链，交给 Java 端拼镜像 */
 var xyLatestSize = 0;   /* Release 资产字节数，用于校验是否下全 */
-var XY_APP_VERSION = '0.00.6';
+var XY_APP_VERSION = '0.00.7';
 var XY_UPDATE_MODE_KEY = 'xyUpdateMode';
 var XY_UPDATE_LAST_KEY = 'xyUpdateLastCheck';
 
@@ -5749,7 +5778,7 @@ function pickDlLoader(id,name){
   syncDlApiHint();
   var llist=document.getElementById('dlLoaderVerList');if(llist)llist.innerHTML='';
   if(id==='vanilla'||id==='horizon'){
-    setTextEl('dlLoaderVerText',currentLang==='zh'?(id==='horizon'?'无需选择（内置）':'原版无需加载器版本'):(id==='horizon'?'Built-in':'Not needed'));
+    setTextEl('dlLoaderVerText',currentLang==='zh'?(id==='horizon'?'基础包将从内容仓库下载':'原版无需加载器版本'):(id==='horizon'?'Base package from content repository':'Not needed'));
     setDlLock('dlLoaderVerBox',true);
   }else{
     setTextEl('dlLoaderVerText',currentLang==='zh'?'正在获取...':'Loading...');

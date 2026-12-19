@@ -246,6 +246,8 @@ touch_patches=(
     desktop-check-stub
     # The launcher's layout uses Android's flat text buttons and round joystick.
     ios-android-touch-style
+    # Keep the Rust engine, but show vanilla's Options, Video Settings and title.
+    ios-vanilla-ui
 )
 removed_touch_patches=()
 restore_touch_overlay() {
